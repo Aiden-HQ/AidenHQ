@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { type Box, docker, ensureImage } from "./docker.ts";
-import type { Runtime } from "./runtime.ts";
+import type { Box, Runtime } from "./runtime.ts";
 import { ClaudeRun, EXEC_UPGRADE, FRAME, frame, type Limits, LOGIN_CODE, type PutRun, STDIN_MAX, UserMessage } from "./protocol.ts";
 
 // The claude box and the kernel's one way into it: `GET /claude/exec?<run>` upgraded to a framed duplex stream (protocol.ts).
@@ -117,25 +116,20 @@ export function claudeBox(d: Deps) {
   let verified = "";
   const sockets = new Set<Duplex>();
   const latest = (list: Box[]) => list.filter((b) => b.kind === "claude").sort((a, b) => b.gen - a.gen)[0];
-  const out = async (args: string[]) => {
-    const r = await docker(args);
-    return r.exitCode === 0 ? r.stdout.trim() : "";
-  };
-  // The install's image by id, pulled first if Docker doesn't have it; none is a refusal, never an unchecked box.
+  // The install's image by id, pulled first if the runtime wants it here; none is a refusal, never an unchecked box.
   const imageId = async (ref: string) => {
-    // A failed pull is the refusal below: the inspection after it finds no image.
-    await ensureImage(ref, 10 * 60_000, () => new Refusal("503 Service Unavailable", "the computer image is not in Docker"));
-    const id = await out(["image", "inspect", "-f", "{{.Id}}", ref]);
-    if (!id) throw new Refusal("503 Service Unavailable", "the computer image is not in Docker");
+    // ignore: a failed pull is the refusal below
+    await d.rt.ensureImage?.(ref, { timeoutMs: 10 * 60_000 }).catch(() => undefined);
+    const id = await d.rt.imageId(ref);
+    if (!id) throw new Refusal("503 Service Unavailable", "the computer image is not here");
     return id;
   };
 
-  // A container as its id, image and the folder at /claude; an inspection Docker didn't answer is a refusal.
+  // A box as its id, image and the folder at /claude; an inspection the runtime didn't answer is a refusal.
   const inspect = async (name: string) => {
-    const r = await docker(["inspect", "-f", '{{.Id}} {{.Image}} {{range .Mounts}}{{if eq .Destination "/claude"}}{{.Source}}{{end}}{{end}}', name]);
-    if (r.exitCode !== 0) throw new Refusal("503 Service Unavailable", "the claude box could not be inspected");
-    const [id = "", image = "", login = ""] = r.stdout.trim().split(" ");
-    return { id, image, login };
+    const c = await d.rt.inspect(name);
+    if (!c) throw new Refusal("503 Service Unavailable", "the claude box could not be inspected");
+    return { id: c.id, image: c.imageId, login: c.mounts.find((m) => m.target === "/claude")?.source ?? "" };
   };
 
   // The running box, started or replaced first unless it is the launcher's own (the install's image, its login folder);

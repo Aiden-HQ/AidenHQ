@@ -18,7 +18,7 @@ const placement = (node = "n") => ({ class: "aiden-sandbox", runtimeClass: "gvis
 function session(o: Partial<LaunchInputs> = {}): LaunchInputs {
   return {
     name: "aidenhq-sbx-T_42-g3", image: "ghcr.io/aiden-hq/computer@sha256:" + "c".repeat(64), env: { HOME: "/workspace/.aidenhq/home" },
-    binds: [{ source: "/var/lib/aidenhq/launcher/runs/T_42/out/g3", target: "/aidenhq-out", readOnly: false }, { source: "/var/lib/aidenhq/launcher/runs/T_42/in", target: "/aidenhq-in", readOnly: true }],
+    binds: [{ source: `${root}/launcher/runs/T_42/out/g3`, target: "/aidenhq-out", readOnly: false }, { source: `${root}/launcher/runs/T_42/in`, target: "/aidenhq-in", readOnly: true }],
     volumes: [{ name: "aidenhq-ws-T_42", target: "/workspace", readOnly: false }], tmpfs: [], network: "aidenhq-boxes", hosts: [],
     labels: { "aidenhq.sandbox": "T_42", "aidenhq.gen": "3", "aidenhq.kind": "session" }, user: "10001:10001", readOnly: false,
     command: [], entrypoint: null, resources: { memoryMb: 4096, cpus: 2, pids: 1024, shm: false }, runtimeClass: "runsc", workdir: "/workspace",
