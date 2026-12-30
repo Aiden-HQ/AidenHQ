@@ -1,6 +1,6 @@
 // The AI review of an update (plan p7, Trust): before the kernel asks the updater for any update it files the change from the
 // running kernel to the candidate and the manifest with the installed reviewer. A benign official update is approved with no
-// card and no notice; only a malice verdict refuses it, and the owner is told once. [R:core.destructive-only-review]
+// card and no notice; only a malice verdict refuses it, as one incident for the fleet. [R:core.destructive-only-review]
 import type { Tx } from "../store/index.ts";
 
 export type UpdateTarget = {
@@ -28,24 +28,23 @@ export type RefusedUpdate = Pick<UpdateTarget, "release" | "manifestSha256" | "k
 /** Refusals kept by manifest digest, durably: a rejected release is never installed by a restart or a later approval, until the owner retries it. */
 export type Refusals = {
   has(manifestSha256: string): Promise<boolean>;
-  add(t: Pick<UpdateTarget, "release" | "manifestSha256" | "kernel" | "manifest">, reason: string): Promise<void>;
+  /** Keeps the refusal and raises it for the fleet, in one transaction. */
+  add(t: Pick<UpdateTarget, "release" | "manifestSha256" | "kernel" | "manifest" | "compareUrl">, reason: string): Promise<void>;
   /** The newest refusal, for the owner's Retry: the exact release and manifest the reviewer refused. */
   latest(): Promise<RefusedUpdate | undefined>;
   /** The refusal is settled: its retry was approved and started, so Settings no longer offers Retry for it. */
   clear?(manifestSha256: string): Promise<void>;
+  /** `running` is healthy: the refused release's incident closes once the install runs it or a newer one. */
+  passed?(running: string): Promise<void>;
 };
-/** The id of the owner notice for a refused update: one per release and manifest. */
-const refusalId = (t: Pick<UpdateTarget, "release" | "manifestSha256">) => `update-review:${t.release}:${t.manifestSha256}`;
 
-export async function reviewUpdate(review: UpdateReviewer, owner: OwnerNotice, target: UpdateTarget, refusals?: Refusals): Promise<"approved" | { refused: string }> {
+export async function reviewUpdate(review: UpdateReviewer, target: UpdateTarget, refusals: Refusals): Promise<"approved" | { refused: string }> {
   const v = await review(target);
   // The reviewer's `reject` is a malice verdict (malicious, secret exfiltration, prompt injection); an escalation is not
   // about intent and a failed reviewer fails open, so neither stops an update. A retry of a refusal is the one exception:
   // a reviewer that could not read it again clears nothing, so the refusal stands until a real verdict approves it.
   if (v.decision === "reject") {
-    const text = `${target.release} was refused: the reviewer found it malicious (${v.reason}). It was not installed. If you disagree, Retry it from Settings › Updates: your retry is your own request, and the reviewer reads it again.`;
-    await refusals?.add(target, v.reason);
-    await owner.once(refusalId(target), text);
+    await refusals.add(target, v.reason);
     return { refused: v.reason };
   }
   if (v.failOpen && target.ownerRequested) return { refused: `the reviewer could not read it again (${v.reason}); the refusal stands` };

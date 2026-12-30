@@ -372,7 +372,7 @@ test("auto-update turned off while the review runs: nothing is started", async (
   expect(started).toEqual([]);
 });
 
-test("a malice verdict refuses the update, tells the owner once and is not reviewed again", async () => {
+test("a malice verdict refuses the update, pages nobody and is not reviewed again", async () => {
   const started: string[] = [];
   const p = pair({ updateStarted: started });
   const x = loop(p, { verdict: "reject" });
@@ -382,8 +382,7 @@ test("a malice verdict refuses the update, tells the owner once and is not revie
   await x.l.tick();
   expect(started).toEqual([]);
   expect(x.reviewed).toHaveLength(1);
-  expect(x.told).toHaveLength(1);
-  expect(x.told[0]).toContain("refused");
+  expect(x.told).toEqual([]);
 });
 
 test("a manual release is never run by the loop, and Update now still says it needs the installer", async () => {
@@ -471,7 +470,7 @@ test("a refusal survives a kernel restart: the release is not reviewed, let alon
   const notices = new Set<string>();
   const first = loop(p, { verdict: "reject" }, notices);
   await first.l.tick();
-  expect(first.told).toHaveLength(1);
+  expect(first.reviewed).toHaveLength(1);
   // A new process: its in-memory refusals are gone, the durable one is not. The hourly check still refuses it (only the
   // owner's own Update now or Retry re-runs it); an approving reviewer is not asked.
   const second = loop(p, { verdict: "approve" }, notices);

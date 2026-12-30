@@ -223,7 +223,7 @@ export function observeUpdateBlocks(fn: UpdateBlockObserver | undefined): void {
  * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour, and as soon as an update has
  * settled (the kernel it started checks first), it looks for an update; when the updater says it is due (the night, or the next
  * hop of a chain the last update left open) or on Update now it has the reviewer read the update and asks for it only when
- * approved. A refused release is told once and not reviewed again.
+ * approved. A refused release is raised for the fleet once and not reviewed again.
  */
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
@@ -302,7 +302,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     // The night's own filing waits for the updater's word: the window, auto-update and a failed release's retry record are its.
     if (s.night?.retry_requires_owner) blocked(auto, a.release, "retry_requires_owner");
     if (!now && !asked && !s.night?.due) return s.night?.why ?? "waiting for the updater to judge the night";
-    const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: digest, compareUrl: link(s.running_kernel, kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel, ...(a.manifest ? { manifest: a.manifest } : {}), ...(asked ? { ownerRequested: true } : {}) }, d.refusals);
+    const verdict = await reviewUpdate(d.review, { release: a.release, manifestSha256: digest, compareUrl: link(s.running_kernel, kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel, ...(a.manifest ? { manifest: a.manifest } : {}), ...(asked ? { ownerRequested: true } : {}) }, d.refusals);
     if (verdict !== "approved") {
       refused.add(digest);
       blocked(auto, a.release, "review_refused");
@@ -332,6 +332,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (s.phase === "good" && s.settled && s.running && s.running_kernel) {
         await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });
         void d.problems?.run(s.running, s.running_kernel);
+        await d.refusals.passed?.(s.running);
       }
       const t = d.now().getTime();
       // While an update runs nothing can start: the check waits for it to settle, so the next hop of a chain is filed at once.
