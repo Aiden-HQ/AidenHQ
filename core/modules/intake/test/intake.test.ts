@@ -342,6 +342,104 @@ test("a heavy item and an owner page with many to-dos still fit one tool result,
   expect(ownerPage?.owner_tasks_more).toBeGreaterThanOrEqual(10);
 }, 60_000);
 
+test("an oversized url/id row fits a page, stays decidable, and paging with next visits every row once", async () => {
+  h = await fresh();
+  let at = Date.parse("2026-12-06T09:00:00Z");
+  const add = async (id: string, ev: Record<string, unknown>) => {
+    at += 60_000;
+    await seedItem(h, `slack:${id}`, { connection: "slack", resource: "C1", id: `C1:${id}`, kind: "message", author: "U1", at: new Date(at).toISOString(), ...ev }, `slack:C1:${id}`);
+  };
+  const plain = (n: number) => ({ text: `Plain ${n} ${"a".repeat(3_500)}` });
+  await add("plain-1", plain(1));
+  await add("plain-2", plain(2));
+  await add("plain-3", plain(3));
+  // A row whose vendor id and url are each past the whole tool cap: it must be trimmed to fit, never skipped by `next`.
+  await add("huge", { id: "i".repeat(20_000), url: `https://example.com/${"u".repeat(20_000)}`, author: "U".repeat(200), text: "Oversized row" });
+  await add("plain-4", plain(4));
+  await add("plain-5", plain(5));
+  const ordered = (await sql(h, "select id, seq from intake.items order by seq")).map((r) => ({ id: String(r.id), seq: String(r.seq) }));
+  const seqOf = new Map(ordered.map((r) => [r.id, r.seq]));
+  type Page = { items: Record<string, unknown>[]; next?: string; done: boolean };
+  const seen: string[] = [];
+  const rowsSeen: Record<string, unknown>[] = [];
+  let after: string | undefined;
+  for (let n = 0; n < 10; n++) {
+    const reply = (await tool(h, "intake_items", after ? { after } : {})).ok as Page;
+    expect(JSON.stringify(reply).length).toBeLessThanOrEqual(16_000);
+    const text = resultText({ kind: "ok", result: reply }, { connection: "intake", tool: "intake_items", fenced: true });
+    expect(text).not.toContain("output_truncated");
+    const body = text.slice(text.indexOf('">\n') + 3, text.lastIndexOf("\n</untrusted-data>"));
+    expect(JSON.parse(body)).toEqual(reply);
+    for (const item of reply.items) {
+      seen.push(String(item.item));
+      rowsSeen.push(item);
+    }
+    if (reply.done) {
+      expect(reply.next).toBeUndefined();
+      break;
+    }
+    const last = reply.items.at(-1);
+    expect(last).toBeDefined();
+    expect(reply.next).toBe(seqOf.get(String(last?.item)));
+    after = reply.next;
+  }
+  expect(seen).toEqual(ordered.map((r) => r.id));
+  const huge = rowsSeen.find((i) => i.item === "slack:huge");
+  expect(huge?.fields_truncated).toEqual(expect.arrayContaining(["id", "url"]));
+  // Identifiers stay whole (never a prefix) and the item key stays whole so the row stays decidable.
+  expect(huge?.author).toBe("U".repeat(200));
+  expect(huge?.fields_truncated).not.toContain("author");
+  expect(huge?.text).toBe("Oversized row");
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:huge", outcome: "nothing" }] })).ok).toMatchObject({ decided: 1 });
+}, 60_000);
+
+test("an item key past the per-item budget but inside the page room is deferred to its own page whole and decidable", async () => {
+  h = await fresh();
+  const big = "slack:" + "k".repeat(10_000);
+  await seedItem(h, "slack:first", { connection: "slack", resource: "C1", id: "C1:first", kind: "message", author: "U1", text: "First", at: T0 }, "slack:C1:first");
+  await sql(h, "insert into intake.items (id, conv, ev, at, claim, claim_until, next_at, reader, reader_fence) values ($1, $2, $3, $4, 'w', now() + interval '1 hour', now() + interval '1 hour', 'run-1', 1)", [
+    big,
+    "slack:C1:big",
+    JSON.stringify({ connection: "slack", resource: "C1", id: "C1:big", kind: "message", author: "U1", text: "Big key", url: `https://example.com/${"u".repeat(20_000)}`, at: T0 }),
+    T0,
+  ]);
+  type Page = { items: Record<string, unknown>[]; next?: string; done: boolean };
+  // The first page ends before the big-key row, which is deferred to the next page where it gets the whole room.
+  const first = (await tool(h, "intake_items", {})).ok as Page;
+  expect(first.items.map((i) => i.item)).toEqual(["slack:first"]);
+  expect(first.next).toBeDefined();
+  expect(first.done).toBe(false);
+  const second = (await tool(h, "intake_items", { after: first.next })).ok as Page;
+  expect(JSON.stringify(second).length).toBeLessThanOrEqual(16_000);
+  const text = resultText({ kind: "ok", result: second }, { connection: "intake", tool: "intake_items", fenced: true });
+  expect(text).not.toContain("output_truncated");
+  const item = second.items[0];
+  expect(item?.item).toBe(big);
+  expect(item?.fields_truncated).toContain("url");
+  expect(item?.fields_truncated).not.toContain("item");
+  expect(second.done).toBe(true);
+  expect((await tool(h, "intake_decide", { decisions: [{ item: big, outcome: "nothing" }] })).ok).toMatchObject({ decided: 1 });
+}, 60_000);
+
+test("a queued item with no next_at is claimed by the next judgment pass and returned by intake_items", async () => {
+  h = await fresh();
+  await sql(h, "insert into intake.items (id, conv, ev, at, state, next_at) values ($1, $2, $3, $4, 'queued', null)", [
+    "slack:D1:9",
+    "slack:D1:9",
+    JSON.stringify({ connection: "slack", resource: "D1", id: "D1:9", kind: "message", author: "U1", text: "still waiting", at: T0 }),
+    T0,
+  ]);
+  // The queue counts it pending and lists it as waiting before the next pass.
+  expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ pending: 1, oldest_items: [expect.objectContaining({ connection: "slack", resource: "D1" })] });
+  // The next judgment pass claims it and gives it a due time, so the worklist sees it if it stays owed.
+  const wake = logged("intake", "intake.due", {}, { actor: { kind: "system" } });
+  await batch(h, [wake], "work");
+  expect(await sql(h, "select claim is not null as claimed, claim_until is not null as leased, next_at is not null as due, fails from intake.items where id = 'slack:D1:9'")).toEqual([{ claimed: true, leased: true, due: true, fails: 1 }]);
+  const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  expect(read.items).toEqual([expect.objectContaining({ item: "slack:D1:9", text: "still waiting" })]);
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:D1:9", outcome: "nothing" }] })).ok).toMatchObject({ decided: 1 });
+}, 60_000);
+
 test("shrinking event data keeps the whole data.files entries that fit and counts the rest as omitted", async () => {
   h = await fresh();
   const files = Array.from({ length: 300 }, (_, i) => ({ key: `slack:C1:1796309000.000100:F${i}`, name: `attachment-${i}.pdf` }));

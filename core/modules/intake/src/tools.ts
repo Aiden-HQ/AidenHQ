@@ -179,7 +179,7 @@ function fitOwnerTasks(todos: OwnerTodos, max = OWNER_TASKS_CHARS): OwnerTodos {
   return { owner_tasks: kept.slice(0, n), ...(left > 0 ? { owner_tasks_more: left } : {}) };
 }
 
-/** Bounds one item to `max` characters; cut fields are named in `fields_truncated`, and the item's own ids stay whole. */
+/** Bounds one item to `max` characters; cut fields are named in `fields_truncated` (`item` stays whole unless it alone overflows). */
 function fitItem(row: Row, max: number): Row {
   const item: Row = { ...row };
   const cut = new Set<string>();
@@ -187,6 +187,8 @@ function fitItem(row: Row, max: number): Row {
     cut.add(field);
     item.fields_truncated = [...cut].sort();
   };
+  // Identifiers stay whole or are omitted: a prefix cannot be used to look the record up again.
+  const wholeOnly = new Set(["id", "object", "thread", "author", "resource", "account", "revision"]);
   // Identifiers (parties, open_waiting keys, addressing) are never cut mid-value: lists shrink by dropping whole entries.
   const waitingTotal = Array.isArray(row.open_waiting) ? row.open_waiting.length : 0;
   const noteWaiting = () => {
@@ -227,6 +229,14 @@ function fitItem(row: Row, max: number): Row {
       return true;
     }
     return false;
+  };
+  // Display strings are unbounded too (a long url, name or date): halve the largest first.
+  const halfString = (field: string) => () => {
+    const v = item[field];
+    if (typeof v !== "string" || v.length <= 64) return false;
+    item[field] = v.slice(0, Math.max(64, Math.floor(v.length / 2)));
+    mark(field);
+    return true;
   };
   const shrinkData = () => {
     if (!isMap(item.data) || !Object.keys(item.data).length) return false;
@@ -278,6 +288,10 @@ function fitItem(row: Row, max: number): Row {
       { value: item.parties, shrink: halfList("parties") },
       { value: item.open_waiting, shrink: halfList("open_waiting", noteWaiting) },
     ];
+    for (const [k, v] of Object.entries(item)) {
+      if (typeof v !== "string" || k === "text" || k === "item" || k === "conversation" || wholeOnly.has(k)) continue;
+      fields.push({ value: v, shrink: halfString(k) });
+    }
     fields.sort((a, b) => JSON.stringify(b.value ?? null).length - JSON.stringify(a.value ?? null).length);
     if (!fields.some((f) => f.shrink())) break;
   }
@@ -295,8 +309,34 @@ function fitItem(row: Row, max: number): Row {
     clearList("open_waiting", noteWaiting),
     drop("open_waiting", noteWaiting),
     drop("addressing"),
+    ...["url", "id", "object", "thread", "author", "resource", "account", "revision", "answered_at", "open_task", "closed_task", "at", "connection", "kind"].map((field) => drop(field)),
   ];
   while (JSON.stringify(item).length > max && drops.some((step) => step())) {}
+  // Last resort: `item` and `conversation` stay whole until they alone overflow, then clip them to the room left.
+  const clip = (field: string) => {
+    if (JSON.stringify(item).length <= max) return;
+    const v = item[field];
+    if (typeof v !== "string" || !v.length) return;
+    mark(field);
+    let lo = 0;
+    let hi = v.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      item[field] = v.slice(0, mid);
+      if (JSON.stringify(item).length <= max) lo = mid;
+      else hi = mid - 1;
+    }
+    item[field] = v.slice(0, lo);
+  };
+  for (const field of ["conversation", "item"]) clip(field);
+  if (JSON.stringify(item).length > max) {
+    for (const k of Object.keys(item)) {
+      if (k === "fields_truncated" || k === "item") continue;
+      delete item[k];
+      mark(k);
+    }
+    clip("item");
+  }
   return item;
 }
 
@@ -317,6 +357,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       return ev ? [{ r, ev }] : [];
     });
     const out: Row[] = [];
+    const outIds: string[] = [];
     const outEvs: Ev[] = [];
     let pageHasOwner = false;
     let next: string | undefined;
@@ -326,6 +367,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     // One builder for the reply we size and the reply we return, so the cap always measures the same final shape.
     const replyOf = (items: Row[], pageTodos: OwnerTodos, more: boolean, nextSeq?: string) => ({ items, ...pageTodos, ...(more && nextSeq ? { next: nextSeq } : {}), done: !more });
     for (const [i, { r, ev }] of candidates.entries()) {
+      if (out.length >= BATCH_ITEMS) break;
       // The owner's later word answers an ask of the owner, never the owner's own promise or ask.
       const answered_at = fromOwner(ev) ? undefined : await answeredAfter(q, String(r.conv), ev);
       // Its conversation's open task (the core's), else for a direct-message line with no thread its chat's newest open task:
@@ -347,14 +389,18 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       const hasMore = i < candidates.length - 1;
       // The owner's open to-dos are read once after the page is chosen, so reserve their bounded share while sizing rows.
       const ownerShare = pageHasOwner || fromOwner(ev) ? OWNER_TASKS_RESERVE : 0;
-      const fits = (row: Row) => JSON.stringify(replyOf([...out, row], {}, hasMore, String(r.seq))).length + ownerShare <= REPLY_CHARS;
-      // The first row of a page always goes out (shrunk further if needed): leaving it under `next` would lose it forever.
-      for (let budget = ITEM_CHARS; out.length === 0 && !fits(item) && budget > 200; ) {
-        budget = Math.floor(budget / 2);
-        item = fitItem(raw, budget);
+      const replySize = (row: Row) => JSON.stringify(replyOf([...out, row], {}, hasMore, String(r.seq))).length;
+      const fits = (row: Row) => replySize(row) + ownerShare <= REPLY_CHARS;
+      const cutFields = (row: Row) => (Array.isArray(row.fields_truncated) ? row.fields_truncated.filter((f): f is string => typeof f === "string") : []);
+      // A row whose `item` or `conversation` did not fit the per-item budget gets the next page's whole room instead, so
+      // its key is never truncated and then skipped. A row that still cannot fit is never skipped by `next`.
+      if (!fits(item) || cutFields(item).some((f) => f === "item" || f === "conversation")) {
+        if (out.length) break;
+        item = fitItem(raw, REPLY_CHARS - ownerShare - (replySize({}) - 2));
+        if (!fits(item)) break;
       }
-      if (out.length && (!fits(item) || out.length >= BATCH_ITEMS)) break;
       out.push(item);
+      outIds.push(String(r.id));
       outEvs.push(ev);
       pageHasOwner ||= fromOwner(ev);
       next = String(r.seq);
@@ -364,7 +410,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     const todos: OwnerTodos = wrote.length
       ? fitOwnerTasks(await ownerTasks(ctx.host, { before: Math.max(...wrote.map((ev) => messageAt(ev) || 0)), people: wrote.flatMap((ev) => ev.parties ?? []) }))
       : {};
-    await q("update items set reader = $2, reader_fence = $3 where id = any($1)", [out.map((i) => i.item), run.attempt, run.fence]);
+    await q("update items set reader = $2, reader_fence = $3 where id = any($1)", [outIds, run.attempt, run.fence]);
     const more = out.length < candidates.length;
     return replyOf(out, todos, more, next);
   });
@@ -602,7 +648,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       if (result.state !== "refused") return result;
       await q("delete from alert_owed where item = $1", [a.item]);
       const reverted = await q(
-        `update items set state = 'queued', outcome = null, decided_at = null, claim = $2, claim_until = $3, reader = $4, reader_fence = $5, next_at = $6, fails = $7
+        `update items set state = 'queued', outcome = null, decided_at = null, claim = $2, claim_until = $3, reader = $4, reader_fence = $5, next_at = coalesce($6, now()), fails = $7
          where id = $1 and state = 'decided' and outcome = 'alert' and decided_at = $8 returning id`,
         [a.item, a.prior.claim ?? null, a.prior.claim_until ?? null, a.prior.reader ?? null, a.prior.reader_fence ?? null, a.prior.next_at ?? null, a.prior.fails ?? 0, a.decidedAt],
       );

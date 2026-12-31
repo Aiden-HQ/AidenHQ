@@ -455,8 +455,8 @@ const CLAIM_ITEMS = 100;
 async function judge(q: Query, wake: string): Promise<{ out: Out[]; more: boolean }> {
   const { rows } = await q(
     `select id, position, owner, fails from items
-     where state = 'queued' and next_at <= now() and (claim is null or claim_until < now())
-     order by next_at, seq limit ${CLAIM_ITEMS * 2} for update skip locked`,
+     where state = 'queued' and (next_at is null or next_at <= now()) and (claim is null or claim_until < now())
+     order by next_at nulls first, seq limit ${CLAIM_ITEMS * 2} for update skip locked`,
   );
   const ownerClass = (r: (typeof rows)[number]) => r.owner === true && typeof r.position === "string";
   const first = rows[0];
