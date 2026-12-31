@@ -49,7 +49,6 @@ const LIBRARY_SCHEMA = {
   properties: {
     changes: {
       type: "array",
-      minItems: 1,
       maxItems: 10,
       items: {
         type: "object",
@@ -124,7 +123,7 @@ const CODE_TOOLS = [
     access: "destructive",
     fenced: true,
     description:
-      "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. An existing bare library routine you own is edited in place; a new routine is saved as `<your key>-<key>`; a routine your own module already declares is edited in that module. It becomes a commit on the instance's local module that the AI reviewer reads first (with everything else the module would run that its running pin lacks), and the module is pinned at it once it lands (a change that did not take effect says so).",
+      "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. An empty list migrates a legacy-only library (`module.yaml` to `manifest.yaml`) and is refused when there is nothing to migrate. An existing bare library routine you own is edited in place; a new routine is saved as `<your key>-<key>`; a routine your own module already declares is edited in that module. It becomes a commit on the instance's local module that the AI reviewer reads first (with everything else the module would run that its running pin lacks), and the module is pinned at it once it lands (a change that did not take effect says so).",
     schema: LIBRARY_SCHEMA,
   },
   {

@@ -30,7 +30,7 @@ const Change = z.discriminatedUnion("kind", [
   // The manifest's routine key allows `_`; a bare library key and its joined `<agent>-<key>` are both addressable.
   z.strictObject({ kind: z.literal("routine_def"), key: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/).max(EXISTING_ROUTINE_KEY_MAX), routine: z.record(z.string(), z.unknown()).optional(), delete: z.literal(true).optional() }),
 ]);
-export const LibraryArgs = z.strictObject({ changes: z.array(Change).min(1).max(10), why: z.string().min(1).max(1000) });
+export const LibraryArgs = z.strictObject({ changes: z.array(Change).max(10), why: z.string().min(1).max(1000) });
 const Frontmatter = z.looseObject({ name: z.string().optional(), description: z.string().trim().min(1).refine((d) => !d.includes("\n"), "one line") });
 
 /** Whether these bytes are strict UTF-8 text (a binary file does not survive being rewritten as text). */
@@ -168,6 +168,7 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
     migrated = converted.manifest;
     delete files["module.yaml"];
   }
+  if (!args.changes.length && !migrated) return refuse("bad_args", "changes is empty: an empty list only migrates a legacy library (modules/library/module.yaml with no manifest.yaml)");
   // The library's manifest is the kernel's own: a header it lacks, or a range only for older majors (written by a kernel of an
   // older major), is this kernel's; its own version and any other range are kept.
   manifest =
@@ -175,7 +176,7 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
     (isMap(parsed) ? (module === LIBRARY ? withHeader(parsed) : parsed) : { ...MANIFEST_HEADER, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." });
   const routines = isMap(manifest.routines) ? { ...manifest.routines } : {};
   const added = isMap(manifest.agent_skills) ? { ...manifest.agent_skills } : {};
-  const lines: string[] = [];
+  const lines: string[] = migrated ? ["migrated the legacy module.yaml to manifest.yaml"] : [];
   for (const ch of args.changes) {
     // Skills live in the library's folder only; a routine may be edited in its declaring module.
     if (ch.kind !== "routine_def" && module !== LIBRARY) return refuse("bad_module", `${ch.kind} is a library change: modules/${module} declares only the routine`);
