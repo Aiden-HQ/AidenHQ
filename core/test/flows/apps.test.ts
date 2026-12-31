@@ -220,5 +220,9 @@ test("the apps schema refuses what a manifest may not declare", () => {
   expect(errors([app, app])).toEqual(["apps: apps declares dash twice"]);
   expect(errors([{ ...app, api: { callers: ["bot"], paths: ["/api"] } }])).toEqual(["apps.0.api: api needs health.url: its origin is where agents' calls go"]);
   expect(errors([{ ...app, health: { url: "http://app:8080/h" }, api: { callers: [{ agent: "x", paths: ["GET /api/{id}/../y"] }], paths: ["/api"] } }])[0]).toContain("one exact route");
+  // ':' and the other RFC 3986 path characters are legal in declared prefixes, checks and exact routes; dot segments behind ';' are not.
+  const api = { health: { url: "http://app:8080/h" }, api: { callers: [{ agent: "x", paths: ["POST /api/agent/incidents/:id"] }], paths: ["/api/agent/incidents"] } };
+  expect(errors([{ ...app, ...api, checks: { render: ["/incidents/abc-2026-12-26T16:15:06Z"], agent: ["/api/agent/incidents/abc-2026-12-26T16:15:06Z"] } }])).toEqual([]);
+  for (const bad of ["POST /api/agent/..;/admin", "POST /api/agent/;x/admin"]) expect(errors([{ ...app, health: { url: "http://app:8080/h" }, api: { callers: [{ agent: "x", paths: [bad] }], paths: ["/api/agent"] } }])[0]).toContain("one exact route");
   expect(errors([{ ...app, name: "dash-pr-3" }])[0]).toContain("previews'");
 });

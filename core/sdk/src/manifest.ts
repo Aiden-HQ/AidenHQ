@@ -1011,13 +1011,14 @@ export type Service = z.infer<typeof Service>;
 
 // An app the module declares (the apps platform runs it), open to every tier.
 // (apps-mcp registry.ts) less what the compiler or the owner set: its name is also its database schema `app_<name>`.
-const PLAIN_PATH = /^\/[A-Za-z0-9._~/-]*$/;
-const plainPath = (p: string) => PLAIN_PATH.test(p) && !p.includes("//") && !p.split("/").some((s) => s === "." || s === "..");
+const badSegment = (s: string) => s.startsWith(";") || /^(\.|\.\.)(;|$)/.test(s);
+const PLAIN_PATH = /^\/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$/;
+const plainPath = (p: string) => PLAIN_PATH.test(p) && !p.includes("//") && !p.split("/").some(badSegment);
 const ROUTE_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 // `METHOD /path` with `{name}` for one whole segment; never a traversal.
 const isRoute = (entry: string) => {
   const [method = "", path = "", ...rest] = entry.split(" ");
-  return !rest.length && ROUTE_METHODS.has(method) && path.startsWith("/") && path.slice(1).split("/").every((s) => /^(?:[A-Za-z0-9._~-]+|\{[a-z][a-z0-9_]*\})$/.test(s) && s !== "." && s !== "..");
+  return !rest.length && ROUTE_METHODS.has(method) && path.startsWith("/") && path.slice(1).split("/").every((s) => /^(?:[A-Za-z0-9._~!$&'()*+,;=:@-]+|\{[a-z][a-z0-9_]*\})$/.test(s) && !badSegment(s));
 };
 const Prefix = z.string().refine(plainPath, "a plain absolute path prefix, like /api/agent");
 const CallerPath = z.string().refine((p) => plainPath(p) || isRoute(p), "a plain absolute path prefix, or one exact route as 'METHOD /path' with {name} for one segment");

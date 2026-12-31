@@ -4,11 +4,13 @@ import { isIP } from "node:net";
 // page's host is public. The firewall of the boxes network (computer-net.sh) is what keeps a render off the host, the LAN,
 // the tailnet and other containers, redirects and DNS rebinding included; this check refuses the obvious cases early.
 
+const badSegment = (s: string) => s.startsWith(";") || /^(\.|\.\.)(;|$)/.test(s);
+
 /** A plain absolute path with an optional plain query: no '..', '//', fragment or escape. Refuses rather than normalizes. */
 export function plainPath(path: string): string {
   const [p = "", ...q] = path.split("?");
   const query = q.join("?");
-  if (!/^\/[A-Za-z0-9._~/-]*$/.test(p) || p.includes("//") || p.split("/").some((s) => s === "." || s === "..")) throw new Error(`bad path ${JSON.stringify(path.slice(0, 200))}: a plain absolute path, no '..', '//' or escapes`);
+  if (!/^\/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$/.test(p) || p.includes("//") || p.split("/").some(badSegment)) throw new Error(`bad path ${JSON.stringify(path.slice(0, 200))}: a plain absolute path, only A-Z a-z 0-9 . _ ~ ! $ & ' ( ) * + , ; = : @ - / in the path (no '..', '//' or % escapes)`);
   if (q.length > 1 || !/^[A-Za-z0-9._~=&%+,:-]*$/.test(query)) throw new Error(`bad query string in ${JSON.stringify(path.slice(0, 200))}`);
   return path;
 }
