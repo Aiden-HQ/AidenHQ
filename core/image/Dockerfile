@@ -112,8 +112,8 @@ RUN codex debug models -c 'model_catalog_json="/opt/aidenhq/codex-model-catalog.
 ENV DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 RUN npm i -g --before=2026-12-05 @anthropic-ai/claude-code@2.1.337 && npm cache clean --force \
  && (cd "$(npm root -g)/@anthropic-ai/claude-code" && node install.cjs) && claude --version | grep -q '^2\.1\.337 '
-# Codegenie 0.10.0 (published 2026-11-30, dependencies as of 2026-12-05): code review's codegenie engine, its own `codegenie review`.
-RUN npm i -g --before=2026-12-05 @0xsequence/codegenie@0.10.0 && npm cache clean --force && codegenie --version | grep -q '^codegenie v0\.10\.0 '
+# Codegenie 0.16.0 (published 2026-12-21, dependencies as of 2026-12-24): code review's codegenie engine, its own `codegenie review`.
+RUN npm i -g --before=2026-12-24 @0xsequence/codegenie@0.16.0 && npm cache clean --force && codegenie --version | grep -q '^codegenie v0\.16\.0 '
 # The flags that keep an @path's file out of a model call still work on this version (claude-check.ts).
 COPY core/image/claude-check.ts /tmp/claude-check.ts
 RUN bun /tmp/claude-check.ts && rm /tmp/claude-check.ts
