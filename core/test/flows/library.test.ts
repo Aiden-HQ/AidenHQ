@@ -125,6 +125,15 @@ test("a legacy-only library ports its module.yaml into a protocol 2 manifest, an
   expect(await bad.tree()).toEqual(["modules/library/module.yaml"]);
 }, 90_000);
 
+test("an empty library change is refused with bad_args when the library already has a manifest, and changes nothing", async () => {
+  const r = await libraryRig({ files: { "modules/library/manifest.yaml": LIBRARY_HEAD } });
+  const before = await r.at("modules/library/manifest.yaml");
+  const out = await r.change();
+  expect(refusal(out)).toBe("bad_args");
+  expect(await r.at("modules/library/manifest.yaml")).toBe(before);
+  expect(await r.tree()).toEqual(["modules/library/manifest.yaml"]);
+}, 60_000);
+
 test("a routine key with `_` is accepted, and another agent's routine under the same key is still theirs", async () => {
   const r = await libraryRig();
   const routine = { kind: "routine_def", key: "improve_note", routine: { title: "Improve note", description: "Read the taste skill and add a line.", schedules: [{ schedule: "0 9 * * 1" }] } };
@@ -229,6 +238,7 @@ test("a bare library key wins over the caller module's prefixed routine, and the
 }, 120_000);
 
 const refused: { title: string; changes: unknown[]; code: string; files?: Record<string, string | Uint8Array>; exec?: string[] }[] = [
+  { title: "an empty change list with no legacy manifest to migrate", changes: [], code: "bad_args" },
   { title: "another agent's skill list", changes: [{ kind: "skills", agent: "someone-else", add: ["library.a"] }], code: "not_yourself" },
   { title: "a skill the library does not have", changes: [{ kind: "skills", add: ["library.ghost"] }], code: "bad_skills" },
   { title: "a skill of another module", changes: [{ kind: "skills", add: ["design.ui-review"] }], code: "bad_skills" },
@@ -928,6 +938,36 @@ test("a library_change on a legacy-only library lands a protocol 2 manifest with
   });
   expect(await at("modules/library/module.yaml")).toBeUndefined();
   expect(await at("modules/library/skills/owner-taste/SKILL.md")).toBeString();
+  // The module loads and pins at the landing commit.
+  expect(await moduleRow(h, "library")).toMatchObject({ state: "loaded", enabled: true, source: { sha: landedCommit } });
+  expect(h.host.registry.modules.has("library")).toBe(true);
+}, 120_000);
+
+test("an empty library_change on a legacy-only library lands a protocol 2 manifest, drops module.yaml, and pins", async () => {
+  const { h, inst, base: a, at } = await pinWorld({
+    "modules/kit/manifest.yaml": KIT_MANIFEST(["one"], ["kit.tidy"]),
+    "modules/kit/agents/a/AGENTS.md": "# A\n\nKeep notes.\n",
+    "modules/kit/skills/tidy/SKILL.md": KIT_TIDY,
+    "modules/library/module.yaml": "name: library\ndescription: The agents' own skills and routines.\n",
+  });
+  await pinAt(h, inst, "kit", a);
+  const writer = AgentId.parse((await h.q("select id from core.agents where workspace_id = $1 and key = 'a'", [h.ws]))[0]?.id);
+  await h.tx((t) => grant(t, writer, "code", "library_change"));
+  const landed = await toolCall(h, writer, "library_change", { changes: [], why: "migrate the legacy library manifest" });
+  expect(landed.kind).toBe("ok");
+  expect(landed).not.toMatchObject({ result: { not_applied: expect.anything() } });
+  const landedCommit = landed.kind === "ok" && typeof landed.result === "object" && landed.result !== null && "commit" in landed.result ? String(landed.result.commit) : "";
+  expect(landedCommit).toMatch(/^[0-9a-f]{40}$/);
+  const manifest = Bun.YAML.parse((await at("modules/library/manifest.yaml")) ?? "") as Record<string, unknown>;
+  expect(manifest).toMatchObject({
+    protocol: 2,
+    version: "1.0.0",
+    core: "^3.0.0",
+    name: "library",
+    title: "Library",
+    description: "The agents' own skills and routines.",
+  });
+  expect(await at("modules/library/module.yaml")).toBeUndefined();
   // The module loads and pins at the landing commit.
   expect(await moduleRow(h, "library")).toMatchObject({ state: "loaded", enabled: true, source: { sha: landedCommit } });
   expect(h.host.registry.modules.has("library")).toBe(true);

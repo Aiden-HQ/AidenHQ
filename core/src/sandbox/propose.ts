@@ -621,8 +621,8 @@ export function proposalHandlers(k: ProposalKit) {
         if (typeof target !== "string") return target;
         targets.add(target);
       }
+      if (targets.size > 1) return refuse("one_module", "a library_change writes one module: send the routine change and the skill change as separate calls");
       const [module = LIBRARY] = targets;
-      if (targets.size !== 1) return refuse("one_module", "a library_change writes one module: send the routine change and the skill change as separate calls");
       const had = filesOf(await git.tree(repo, head, `modules/${module}`, 2_000_000), `modules/${module}`);
       if (refused(had)) return had;
       const built = applyLibrary(had, caller, args.data, module);
