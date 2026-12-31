@@ -421,6 +421,83 @@ test("an item key past the per-item budget but inside the page room is deferred 
   expect((await tool(h, "intake_decide", { decisions: [{ item: big, outcome: "nothing" }] })).ok).toMatchObject({ decided: 1 });
 }, 60_000);
 
+test("an item key past the whole page room is returned as a bounded #seq reference and stays decidable", async () => {
+  h = await fresh();
+  const big = "slack:" + "k".repeat(20_000);
+  // A plain row, then an owner message whose exact key cannot fit even the owner page's reduced room, then another row.
+  await seedItem(h, "slack:first", { connection: "slack", resource: "C1", id: "C1:first", kind: "message", author: "U1", text: "First", at: T0 }, "slack:C1:first");
+  await sql(h, "insert into intake.items (id, conv, ev, at, claim, claim_until, next_at, reader, reader_fence) values ($1, $2, $3, $4, 'w', now() + interval '1 hour', now() + interval '1 hour', 'run-1', 1)", [
+    big,
+    "slack:C1:owner",
+    JSON.stringify({ connection: "slack", resource: "C1", id: "C1:owner", kind: "message", author: "U_OWNER", from_owner: true, text: "Owner message with a huge key", at: T0 }),
+    T0,
+  ]);
+  await seedItem(h, "slack:last", { connection: "slack", resource: "C1", id: "C1:last", kind: "message", author: "U1", text: "Last", at: T0 }, "slack:C1:last");
+  type Page = { items: Record<string, unknown>[]; owner_tasks?: unknown[]; next?: string; done: boolean };
+  // The first page ends before the big-key row; the second gets it as its first row, still over the reduced room.
+  const first = (await tool(h, "intake_items", {})).ok as Page;
+  expect(first.items.map((i) => i.item)).toEqual(["slack:first"]);
+  expect(first.next).toBeDefined();
+  const second = (await tool(h, "intake_items", { after: first.next })).ok as Page;
+  expect(JSON.stringify(second).length).toBeLessThanOrEqual(16_000);
+  const text = resultText({ kind: "ok", result: second }, { connection: "intake", tool: "intake_items", fenced: true });
+  expect(text).not.toContain("output_truncated");
+  const body = text.slice(text.indexOf('">\n') + 3, text.lastIndexOf("\n</untrusted-data>"));
+  expect(JSON.parse(body)).toEqual(second);
+  const row = second.items.find((i) => i.conversation === "slack:C1:owner");
+  // A bounded reference, never a clipped prefix of the real id, and no "item" cut.
+  expect(row?.item).toMatch(/^#\d+$/);
+  expect(row?.fields_truncated ?? []).not.toContain("item");
+  expect(row?.text).toBe("Owner message with a huge key");
+  expect(second.items.map((i) => i.conversation)).toContain("slack:C1:last");
+  expect(second.done).toBe(true);
+  // The reference resolves, so the row is decidable from the page that returned it.
+  expect((await tool(h, "intake_decide", { decisions: [{ item: String(row?.item), outcome: "nothing" }] })).ok).toMatchObject({ decided: 1 });
+  expect(await sql(h, "select state, outcome from intake.items where id = $1", [big])).toEqual([{ state: "decided", outcome: "nothing" }]);
+  expect(await sql(h, "select state from intake.items where id = 'slack:last'")).toEqual([{ state: "queued" }]);
+}, 60_000);
+
+test("an oversized whole-only identifier is dropped before shrinking or discarding message context", async () => {
+  h = await fresh();
+  const party = "dana@acme.com";
+  const meetingAt = "2026-12-06T10:00:00Z";
+  const action = await meetingTask(h, { key: "meeting:m1:context", at: meetingAt, title: "Send the contract" });
+  await meetingTask(h, { key: "meeting:m1:waiting", labels: ["waiting-on"], counterparty: { name: "Dana", address: party } });
+  const itemId = "google_workspace:owner@example.com:context";
+  const text = `Please handle this ${"c".repeat(4_000)}`;
+  await seedItem(h, itemId, {
+    connection: "google_workspace", resource: "owner@example.com", id: "i".repeat(20_000), thread: "t1", author: party, author_name: "Dana",
+    kind: "message", text, parties: [party], at: meetingAt,
+  }, "gmail:context");
+  const reply = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  expect(JSON.stringify(reply).length).toBeLessThanOrEqual(16_000);
+  const item = reply.items.find((i) => i.item === itemId);
+  // The oversized vendor id is omitted whole; the body, meeting tasks and waiting obligations fit intact.
+  expect(item?.id).toBeUndefined();
+  expect(item?.fields_truncated).toEqual(["id"]);
+  expect(item?.text).toBe(text);
+  expect(item?.meeting_tasks).toEqual([{ number: String(action.number), title: "Send the contract", meeting_at: meetingAt }]);
+  expect((item?.open_waiting as unknown[])?.length).toBe(1);
+  expect(item?.parties).toEqual([party]);
+  expect((await tool(h, "intake_decide", { decisions: [{ item: itemId, outcome: "nothing" }] })).ok).toMatchObject({ decided: 1 });
+}, 60_000);
+
+test("a whole-only identifier that fits the budget is kept whole while message text absorbs the overflow", async () => {
+  h = await fresh();
+  const itemId = "slack:mid-id";
+  const id = "i".repeat(4_000);
+  const text = `Long message ${"t".repeat(6_000)}`;
+  await seedItem(h, itemId, { connection: "slack", resource: "C1", id, kind: "message", author: "U1", text, at: T0 }, "slack:C1:mid-id");
+  const reply = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  expect(JSON.stringify(reply).length).toBeLessThanOrEqual(16_000);
+  const item = reply.items.find((i) => i.item === itemId);
+  expect(item?.id).toBe(id);
+  expect(item?.fields_truncated).not.toContain("id");
+  expect(item?.fields_truncated).toContain("text");
+  expect(String(item?.text).length).toBeLessThan(text.length);
+  expect(String(item?.text).length).toBeGreaterThan(200);
+}, 60_000);
+
 test("a queued item with no next_at is claimed by the next judgment pass and returned by intake_items", async () => {
   h = await fresh();
   await sql(h, "insert into intake.items (id, conv, ev, at, state, next_at) values ($1, $2, $3, $4, 'queued', null)", [
