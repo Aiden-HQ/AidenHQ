@@ -50,7 +50,9 @@ trusted) with `--memory`/`--memory-swap`, `--cpus` and `--pids-limit` set, `--sh
   days ago, through defaults the image copies into HOME (`core/image/home`); uv and pip through `core/image/uv.toml` and
   `core/image/pip.conf`.
 - **Harness inside.** The box is the boundary, so Codex's own sandbox is off (`danger-full-access`, approval `never`:
-  `core/image/runner/harness-codex.ts`).
+  `core/image/runner/harness-codex.ts`). Each Codex run gets a catalog cut to the models its session may call
+  (`spec.models`), so `spawn_agent` offers no override the gateway would refuse, and only the run's own thread's
+  app-server notifications drive its turn (a subagent thread's completion, error or message never ends the parent).
 - **Toolless.** The run of a task that can only read ([work](work.md)) starts its harness with no tools of its own
   (`toolless` in the spec), since a shell reaches the public Internet: Codex with its command, file, image and subagent tools
   off and a catalog in which no model has a shell or a patch tool, Claude Code with `--tools ""`. The model then has only the
