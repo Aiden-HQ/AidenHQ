@@ -199,11 +199,11 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
     } else if (e.kind === "ingest_run") {
       const startedAt = ctx.startedAt ?? ctx.now;
       const values = [ws, k.source, `${k.account}/${k.scope}`, startedAt, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null, ctx.nextAt ?? null, e.failure ?? null, e.run ?? null];
-      // $4 is the pass's start instant and $15 its run. Its run matches the marker a pass wrote, and a marker before the
-      // run column (or seeded without it) matches by its start instant, or by the scope when a known run has no start
-      // instant. With neither identity, any running marker in the scope belongs to the effect.
+      // $4 is the pass's start instant and $15 its run. Its run matches the marker a pass wrote, and a legacy marker (no
+      // run) matches by its start instant, or by the scope when a known run has no start instant. With neither identity,
+      // only a legacy marker in the scope matches: a marker carrying a run is never retired without naming that run.
       const ownsRunning = (run: string, started: string) =>
-        `status = 'running' and ((${run}::text is not null and (live_run = ${run}::text or (live_run is null and (${started}::timestamptz is null or started_at = ${started}::timestamptz)))) or (${run}::text is null and (${started}::timestamptz is null or started_at = ${started}::timestamptz)))`;
+        `status = 'running' and ((${run}::text is not null and (live_run = ${run}::text or (live_run is null and (${started}::timestamptz is null or started_at = ${started}::timestamptz)))) or (${run}::text is null and ((${started}::timestamptz is not null and started_at = ${started}::timestamptz) or (${started}::timestamptz is null and live_run is null))))`;
       const mine = ownsRunning("$15", "$4");
       const running = [ws, k.source, `${k.account}/${k.scope}`, ctx.startedAt ?? null, ...values.slice(4)];
       // A pass released before it read anything took no part in the scope's work: its start marker is removed rather than

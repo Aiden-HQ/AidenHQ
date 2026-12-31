@@ -82,23 +82,32 @@ test("a released pass drops only its own start marker, and a lost pass finishes 
     ]);
   }));
 
-test("a finish or drop naming neither a run nor a start instant retires its scope's running marker", () =>
+test("a finish or drop naming neither a run nor a start instant retires only a legacy marker in its scope", () =>
   run({}, async (s) => {
     const begun = new Date(T.getTime());
     const insert = (scope: string, run: string | null) =>
       s.q("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, status, live_run) values ($1, 'test', $2, $3, 'running', $4)", [s.w.ws, `acct/${scope}`, begun, run]);
     const apply = (effect: Parameters<typeof applyEffects>[3][number], scope = "c1") =>
       s.w.db.store.tx((tx) => applyEffects(tx, s.w.ws, key(scope), [effect], { decl: s.decl, now: new Date(begun.getTime() + 2000) }));
+    const running = () => s.q("select scope, live_run from src_meta.ingest_run where source = 'test' and status = 'running' order by scope");
     await insert("c1", null);
-    await insert("c2", "other");
+    await insert("c1", "live");
+    await insert("c2", "live");
     await apply({ kind: "ingest_run", status: null, detail: "ended without identity" });
-    expect(await s.q("select scope, live_run, status from src_meta.ingest_run where source = 'test' order by scope")).toEqual([
-      { scope: "acct/c1", live_run: null, status: null },
-      { scope: "acct/c2", live_run: "other", status: "running" },
+    expect(await s.q("select live_run, status from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' order by id")).toEqual([
+      { live_run: null, status: null },
+      { live_run: "live", status: "running" },
     ]);
-    await insert("c1", "r3");
+    expect(await running()).toEqual([
+      { scope: "acct/c1", live_run: "live" },
+      { scope: "acct/c2", live_run: "live" },
+    ]);
+    await insert("c1", null);
     await apply({ kind: "ingest_run", status: null, drop: true });
-    expect(await s.q("select live_run, status from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' and status = 'running'")).toEqual([]);
+    expect(await running()).toEqual([
+      { scope: "acct/c1", live_run: "live" },
+      { scope: "acct/c2", live_run: "live" },
+    ]);
   }));
 
 test("page, rows, events and cursor commit together", () =>
