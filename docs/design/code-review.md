@@ -102,7 +102,7 @@ the project never trusted. The run's token (the check's own `check` token, time-
 secret; a command can still read it from the engine's process, which the owner accepted, and every engine's output has it and
 any key-shaped text (`ahq*_`, `sk-`) redacted before it is used (`findings.ts` scrub).
 
-The box image (`core/image`) pins the three: `@openai/codex` 0.174.0, `@anthropic-ai/claude-code` 2.1.337 and `@0xsequence/codegenie` 0.10.0.
+The box image (`core/image`) pins the three: `@openai/codex` 0.174.0, `@anthropic-ai/claude-code` 2.1.337 and `@0xsequence/codegenie` 0.16.0.
 
 Config is one authority: the board and Aiden write it through the normal settings change. The owner's own save on the board
 is his approval; the Reviewer Manager's change goes to the AI reviewer. What decides which merges go unattended is the owner's to
