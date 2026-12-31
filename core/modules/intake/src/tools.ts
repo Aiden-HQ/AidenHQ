@@ -26,6 +26,8 @@ const OWNER_TASK_TITLE_CHARS = 120;
 const ALERT_TEXT_MAX = 1_000;
 const KEY = /^[\w.-]+\|(author|resource)\|.{1,200}$/;
 const ACTION = /^(drop|route:owner|route:[a-z0-9][a-z0-9_-]{0,40})$/;
+// A bounded reference to an item whose exact key cannot fit its page (`intake_items`): the row's `seq`, resolved on decide.
+const ITEM_REF = /^#(\d+)$/;
 
 const args = (v: unknown): Record<string, unknown> => (isMap(v) ? v : {});
 const ms = (v: unknown): number => (v instanceof Date ? v.getTime() : Date.parse(String(v)));
@@ -179,7 +181,7 @@ function fitOwnerTasks(todos: OwnerTodos, max = OWNER_TASKS_CHARS): OwnerTodos {
   return { owner_tasks: kept.slice(0, n), ...(left > 0 ? { owner_tasks_more: left } : {}) };
 }
 
-/** Bounds one item to `max` characters; cut fields are named in `fields_truncated`, and the item's own ids stay whole. */
+/** Bounds one item to `max` characters; cut fields are named in `fields_truncated` (`item` stays whole unless it alone overflows). */
 function fitItem(row: Row, max: number): Row {
   const item: Row = { ...row };
   const cut = new Set<string>();
@@ -187,6 +189,8 @@ function fitItem(row: Row, max: number): Row {
     cut.add(field);
     item.fields_truncated = [...cut].sort();
   };
+  // Identifiers stay whole or are omitted: a prefix cannot be used to look the record up again.
+  const wholeOnly = new Set(["id", "object", "thread", "author", "resource", "account", "revision"]);
   // Identifiers (parties, open_waiting keys, addressing) are never cut mid-value: lists shrink by dropping whole entries.
   const waitingTotal = Array.isArray(row.open_waiting) ? row.open_waiting.length : 0;
   const noteWaiting = () => {
@@ -228,6 +232,14 @@ function fitItem(row: Row, max: number): Row {
     }
     return false;
   };
+  // Display strings are unbounded too (a long url, name or date): halve the largest first.
+  const halfString = (field: string) => () => {
+    const v = item[field];
+    if (typeof v !== "string" || v.length <= 64) return false;
+    item[field] = v.slice(0, Math.max(64, Math.floor(v.length / 2)));
+    mark(field);
+    return true;
+  };
   const shrinkData = () => {
     if (!isMap(item.data) || !Object.keys(item.data).length) return false;
     const size = JSON.stringify(item.data).length;
@@ -268,6 +280,12 @@ function fitItem(row: Row, max: number): Row {
     }
     return false;
   };
+  // A whole-only identifier that alone exceeds the budget can never be kept: drop it before the shrink loop and drop list
+  // discard judgment context (text, meeting tasks, obligations) that fits without it.
+  for (const field of wholeOnly) {
+    const v = item[field];
+    if (typeof v === "string" && JSON.stringify({ [field]: v }).length >= max) drop(field)();
+  }
   // Halve the largest remaining field first, so one heavy field never crowds out the rest of what the item says.
   while (JSON.stringify(item).length > max) {
     const fields: { value: unknown; shrink: () => boolean }[] = [
@@ -278,8 +296,20 @@ function fitItem(row: Row, max: number): Row {
       { value: item.parties, shrink: halfList("parties") },
       { value: item.open_waiting, shrink: halfList("open_waiting", noteWaiting) },
     ];
+    for (const [k, v] of Object.entries(item)) {
+      if (typeof v !== "string" || k === "text" || k === "item" || k === "conversation" || wholeOnly.has(k)) continue;
+      fields.push({ value: v, shrink: halfString(k) });
+    }
     fields.sort((a, b) => JSON.stringify(b.value ?? null).length - JSON.stringify(a.value ?? null).length);
     if (!fields.some((f) => f.shrink())) break;
+  }
+  // Shrinking exhausted: an identifier still taking over half the budget is the overflow, so drop it before optional
+  // judgment context is discarded for it.
+  while (JSON.stringify(item).length > max) {
+    const oversized = [...wholeOnly]
+      .filter((field) => typeof item[field] === "string" && JSON.stringify(item[field]).length > max / 2)
+      .sort((a, b) => JSON.stringify(item[b]).length - JSON.stringify(item[a]).length)[0];
+    if (!oversized || !drop(oversized)()) break;
   }
   // Still over after every field is at its minimum: drop optional fields whole, least essential first.
   const drops: (() => boolean)[] = [
@@ -295,8 +325,34 @@ function fitItem(row: Row, max: number): Row {
     clearList("open_waiting", noteWaiting),
     drop("open_waiting", noteWaiting),
     drop("addressing"),
+    ...["url", "id", "object", "thread", "author", "resource", "account", "revision", "answered_at", "open_task", "closed_task", "at", "connection", "kind"].map((field) => drop(field)),
   ];
   while (JSON.stringify(item).length > max && drops.some((step) => step())) {}
+  // Last resort: `item` and `conversation` stay whole until they alone overflow, then clip them to the room left.
+  const clip = (field: string) => {
+    if (JSON.stringify(item).length <= max) return;
+    const v = item[field];
+    if (typeof v !== "string" || !v.length) return;
+    mark(field);
+    let lo = 0;
+    let hi = v.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      item[field] = v.slice(0, mid);
+      if (JSON.stringify(item).length <= max) lo = mid;
+      else hi = mid - 1;
+    }
+    item[field] = v.slice(0, lo);
+  };
+  for (const field of ["conversation", "item"]) clip(field);
+  if (JSON.stringify(item).length > max) {
+    for (const k of Object.keys(item)) {
+      if (k === "fields_truncated" || k === "item") continue;
+      delete item[k];
+      mark(k);
+    }
+    clip("item");
+  }
   return item;
 }
 
@@ -317,6 +373,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       return ev ? [{ r, ev }] : [];
     });
     const out: Row[] = [];
+    const outIds: string[] = [];
     const outEvs: Ev[] = [];
     let pageHasOwner = false;
     let next: string | undefined;
@@ -326,6 +383,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     // One builder for the reply we size and the reply we return, so the cap always measures the same final shape.
     const replyOf = (items: Row[], pageTodos: OwnerTodos, more: boolean, nextSeq?: string) => ({ items, ...pageTodos, ...(more && nextSeq ? { next: nextSeq } : {}), done: !more });
     for (const [i, { r, ev }] of candidates.entries()) {
+      if (out.length >= BATCH_ITEMS) break;
       // The owner's later word answers an ask of the owner, never the owner's own promise or ask.
       const answered_at = fromOwner(ev) ? undefined : await answeredAfter(q, String(r.conv), ev);
       // Its conversation's open task (the core's), else for a direct-message line with no thread its chat's newest open task:
@@ -347,14 +405,22 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       const hasMore = i < candidates.length - 1;
       // The owner's open to-dos are read once after the page is chosen, so reserve their bounded share while sizing rows.
       const ownerShare = pageHasOwner || fromOwner(ev) ? OWNER_TASKS_RESERVE : 0;
-      const fits = (row: Row) => JSON.stringify(replyOf([...out, row], {}, hasMore, String(r.seq))).length + ownerShare <= REPLY_CHARS;
-      // The first row of a page always goes out (shrunk further if needed): leaving it under `next` would lose it forever.
-      for (let budget = ITEM_CHARS; out.length === 0 && !fits(item) && budget > 200; ) {
-        budget = Math.floor(budget / 2);
-        item = fitItem(raw, budget);
+      const replySize = (row: Row) => JSON.stringify(replyOf([...out, row], {}, hasMore, String(r.seq))).length;
+      const fits = (row: Row) => replySize(row) + ownerShare <= REPLY_CHARS;
+      const cutFields = (row: Row) => (Array.isArray(row.fields_truncated) ? row.fields_truncated.filter((f): f is string => typeof f === "string") : []);
+      // A row whose `item` or `conversation` did not fit the per-item budget gets the next page's whole room instead, so
+      // its key is never truncated and then skipped. A row that still cannot fit is never skipped by `next`.
+      if (!fits(item) || cutFields(item).some((f) => f === "item" || f === "conversation")) {
+        if (out.length) break;
+        const room = REPLY_CHARS - ownerShare - (replySize({}) - 2);
+        item = fitItem(raw, room);
+        // The exact key cannot fit even the whole page room: return a bounded `#seq` reference instead of a clipped key no
+        // lookup can find, and fit the rest of the row around it.
+        if (cutFields(item).includes("item")) item = fitItem({ ...raw, item: `#${String(r.seq)}` }, room);
+        if (!fits(item) || cutFields(item).includes("item")) break;
       }
-      if (out.length && (!fits(item) || out.length >= BATCH_ITEMS)) break;
       out.push(item);
+      outIds.push(String(r.id));
       outEvs.push(ev);
       pageHasOwner ||= fromOwner(ev);
       next = String(r.seq);
@@ -364,7 +430,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     const todos: OwnerTodos = wrote.length
       ? fitOwnerTasks(await ownerTasks(ctx.host, { before: Math.max(...wrote.map((ev) => messageAt(ev) || 0)), people: wrote.flatMap((ev) => ev.parties ?? []) }))
       : {};
-    await q("update items set reader = $2, reader_fence = $3 where id = any($1)", [out.map((i) => i.item), run.attempt, run.fence]);
+    await q("update items set reader = $2, reader_fence = $3 where id = any($1)", [outIds, run.attempt, run.fence]);
     const more = out.length < candidates.length;
     return replyOf(out, todos, more, next);
   });
@@ -373,7 +439,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
 // One thing an item says the owner is waiting on: an ask the owner made of `party`, or a promise `party` made to them.
 // `party` and `text` may be left out: code takes the item's other person and the title.
 type Waiting = { party?: string; title: string; text?: string; same?: string };
-type Decision = { item: string; outcome: Outcome; agent?: string; task?: string; text?: string; changed?: true; title?: string; body?: string; kind?: Kind; waiting?: Waiting[] };
+type Decision = { item: string; key: string; outcome: Outcome; agent?: string; task?: string; text?: string; changed?: true; title?: string; body?: string; kind?: Kind; waiting?: Waiting[] };
 const WAITING_MAX = 5;
 const TITLE_MAX = 200;
 const BODY_MAX = 20_000;
@@ -437,7 +503,7 @@ function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
     const text = outcome === "alert" ? words.slice(0, ALERT_TEXT_MAX) : outcome === "note" ? words.slice(0, BODY_MAX) : "";
     const waiting = outcome === "waiting" ? waitingOf(d.waiting) : [];
     if (typeof waiting === "string") return bad(waiting);
-    return { item: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(text ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}), ...(title ? { title } : {}), ...(body ? { body } : {}), ...(kind ? { kind } : {}), ...(waiting.length ? { waiting } : {}) };
+    return { item: d.item, key: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(text ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}), ...(title ? { title } : {}), ...(body ? { body } : {}), ...(kind ? { kind } : {}), ...(waiting.length ? { waiting } : {}) };
   });
 }
 
@@ -447,6 +513,18 @@ type DecisionPlan = {
   alert?: { item: string; text: string; changed: boolean };
   problem?: string;
 };
+
+// Resolve an item's `#<seq>` reference to its row id before any lookup; the answer still names the bounded reference given.
+async function resolveRefs(q: Query, ds: Decision[]): Promise<void> {
+  const refs = ds.filter((d) => ITEM_REF.test(d.item));
+  if (!refs.length) return;
+  const { rows } = await q("select id, seq from items where seq = any($1::bigint[])", [refs.map((d) => Number(d.item.slice(1)))]);
+  const bySeq = new Map(rows.map((r) => [String(r.seq), String(r.id)]));
+  for (const d of refs) {
+    const id = bySeq.get(String(Number(d.item.slice(1))));
+    if (id !== undefined) d.key = id;
+  }
+}
 
 async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const all = decisionsOf(a);
@@ -459,10 +537,11 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const c = await base(ctx, ctx.db.query);
   const gap = ds.some((d) => d.outcome === "agent") ? await teammateGap(ctx.host) : () => undefined;
   const meetings: MeetingLookup = {};
-  const pre = new Map((await ctx.db.query("select id, conv, ev, state, position, hint, reader, reader_fence from items where id = any($1)", [ds.map((d) => d.item)])).rows.map((r) => [String(r.id), r]));
+  await resolveRefs(ctx.db.query, ds);
+  const pre = new Map((await ctx.db.query("select id, conv, ev, state, position, hint, reader, reader_fence from items where id = any($1)", [ds.map((d) => d.key)])).rows.map((r) => [String(r.id), r]));
   const plans: DecisionPlan[] = [];
   for (const d of ds) {
-    const row = pre.get(d.item);
+    const row = pre.get(d.key);
     if (!row) {
       plans.push({ d, problem: "unknown" });
       continue;
@@ -491,7 +570,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
     if ((d.outcome === "owner" || d.outcome === "agent") && d.title && d.body) {
       const convs = isMap(row.hint) && Array.isArray(row.hint.convs) ? row.hint.convs.map(String) : [cv];
       const att = eventFiles(ev);
-      ops.push({ op: "create", key: itemKey(d.item), position, ...(d.outcome === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(kind ? { labels: [kind] } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv), ...(att.files.length ? { files: att.files } : {}), ...(att.omitted.length ? { omitted: att.omitted } : {}) });
+      ops.push({ op: "create", key: itemKey(d.key), position, ...(d.outcome === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(kind ? { labels: [kind] } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv), ...(att.files.length ? { files: att.files } : {}), ...(att.omitted.length ? { omitted: att.omitted } : {}) });
     }
     if (d.outcome === "note" && d.task && d.text) {
       // The conversation's open task, the one `related_task` offered, or a Meetings action task near this Gmail item: never another.
@@ -527,15 +606,15 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       }
       const origin = evidenceOf(ev, c, cv);
       for (const [i, w] of owed.entries()) {
-        const key = obKey(d.item, i + 1);
+        const key = obKey(d.key, i + 1);
         const evidence = { ...origin, ...(w.party === "unknown" ? {} : { counterparty: { address: w.party, ...(w.party === ev.author && ev.author_name ? { name: ev.author_name } : {}) } }), action: w.text, action_id: i + 1 };
         ops.push(w.same ? { op: "attach", key, onto: w.same, position, title: w.title, evidence } : { op: "create", key, position, owner: true, title: w.title, body: w.text, labels: ["waiting-on"], markers: filingMarkers(ev, [cv], c), evidence });
       }
     }
-    plans.push({ d, ops, ...(d.outcome === "alert" && d.text ? { alert: { item: d.item, text: d.text, changed: d.changed === true } } : {}) });
+    plans.push({ d, ops, ...(d.outcome === "alert" && d.text ? { alert: { item: d.key, text: d.text, changed: d.changed === true } } : {}) });
   }
   let owed = false;
-  const alerts: { item: string; conv: string; ev: Ev; text: string; changed: boolean; decidedAt: unknown; prior: Record<string, unknown> }[] = [];
+  const alerts: { item: string; ref: string; conv: string; ev: Ev; text: string; changed: boolean; decidedAt: unknown; prior: Record<string, unknown> }[] = [];
   await ctx.db.tx(async ({ query: q }) => {
     for (const p of plans) {
       if (p.problem === "unknown") {
@@ -550,7 +629,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         (out.refused ??= []).push({ item: p.d.item, why: p.problem });
         continue;
       }
-      const row = (await q("select conv, ev, state, owner, position, hint, reader, reader_fence, claim, claim_until, next_at, fails from items where id = $1 for update", [p.d.item])).rows[0];
+      const row = (await q("select conv, ev, state, owner, position, hint, reader, reader_fence, claim, claim_until, next_at, fails from items where id = $1 for update", [p.d.key])).rows[0];
       const ev = row ? asEv(row.ev) : undefined;
       if (!row || !ev) {
         out.unknown.push(p.d.item);
@@ -575,9 +654,9 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       const ops = stale ? [] : (p.ops ?? []);
       const position = typeof row.position === "string" ? row.position : "";
       // Decided: the claim, its reader and its lease go with it (an owed filing makes the item due again, for the filing).
-      const updated = await q("update items set state = 'decided', outcome = $2, decided_at = now(), claim = null, claim_until = null, reader = null, next_at = null, fails = 0 where id = $1 returning decided_at::text as decided_at", [p.d.item, outcome]);
+      const updated = await q("update items set state = 'decided', outcome = $2, decided_at = now(), claim = null, claim_until = null, reader = null, next_at = null, fails = 0 where id = $1 returning decided_at::text as decided_at", [p.d.key, outcome]);
       if (ops.length) {
-        await owe(q, { id: p.d.item, conv: cv, ev, outcome, position }, ops);
+        await owe(q, { id: p.d.key, conv: cv, ev, outcome, position }, ops);
         owed = true;
       }
       out.decided++;
@@ -588,7 +667,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
            on conflict (item) do update set conv = excluded.conv, text = excluded.text, changed = excluded.changed, claim = excluded.claim, claim_until = excluded.claim_until, at = now()`,
           [p.alert.item, conv, p.alert.text, p.alert.changed, ctx.call.id],
         );
-        alerts.push({ item: p.alert.item, conv, ev, text: p.alert.text, changed: p.alert.changed, decidedAt: updated.rows[0]?.decided_at, prior: row });
+        alerts.push({ item: p.alert.item, ref: p.d.item, conv, ev, text: p.alert.text, changed: p.alert.changed, decidedAt: updated.rows[0]?.decided_at, prior: row });
       }
     }
   });
@@ -602,16 +681,16 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       if (result.state !== "refused") return result;
       await q("delete from alert_owed where item = $1", [a.item]);
       const reverted = await q(
-        `update items set state = 'queued', outcome = null, decided_at = null, claim = $2, claim_until = $3, reader = $4, reader_fence = $5, next_at = $6, fails = $7
+        `update items set state = 'queued', outcome = null, decided_at = null, claim = $2, claim_until = $3, reader = $4, reader_fence = $5, next_at = coalesce($6, now()), fails = $7
          where id = $1 and state = 'decided' and outcome = 'alert' and decided_at = $8 returning id`,
         [a.item, a.prior.claim ?? null, a.prior.claim_until ?? null, a.prior.reader ?? null, a.prior.reader_fence ?? null, a.prior.next_at ?? null, a.prior.fails ?? 0, a.decidedAt],
       );
       return { ...result, reverted: reverted.rowCount === 1 };
     });
-    if (sent.state === "quiet") (out.quiet ??= []).push(a.item);
+    if (sent.state === "quiet") (out.quiet ??= []).push(a.ref);
     else if (sent.state === "refused") {
       if (sent.reverted) out.decided--;
-      (out.refused ??= []).push({ item: a.item, why: sent.why });
+      (out.refused ??= []).push({ item: a.ref, why: sent.why });
     }
   }
   return out;
