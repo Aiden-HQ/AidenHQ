@@ -389,7 +389,9 @@ export function startWorkers(d: WorkersDeps): Workers {
     }
     if (retiring.has(w)) await retire(w);
   };
-  const slotOf = (m: LoadedModule) => (TIER[m.tier].ownWorker ? `tp:${m.name}` : "official");
+  // A module that declares sources reads vendors in a worker of its own: a source call whose mapping blocks its event loop
+  // must not restart unrelated modules' calls.
+  const slotOf = (m: LoadedModule) => (TIER[m.tier].ownWorker ? `tp:${m.name}` : Object.keys(m.manifest.sources ?? {}).length ? `src:${m.name}` : "official");
   // A worker is ready for a module once it answers for it: a module whose code failed to load answers why, any other
   // answers that it has no handler for this op. With no module named, it is ready once it answers a ping.
   const READY_OP = "hook:ready";

@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import type { ListenEnd } from "../kinds/telemetry.ts";
 import { errText, type Refusal, refuse, type SourceKey, WorkspaceId, log } from "../kinds/index.ts";
-import { CHUNK, commitPage, disposition, type Guard } from "./commit.ts";
+import { CHUNK, commitPage, disposition, serialPage, type Guard } from "./commit.ts";
 import { owe, reconcileScopes, writesOf, type LoadedSource, type SourcesDeps, type SourceWebhook } from "./pass.ts";
 import type { Vault } from "./schema.ts";
 
@@ -21,6 +21,10 @@ export type Via = "listen" | "webhook" | "replay";
 const WEBHOOK_MS = 30_000;
 const LEASE_MS = 60_000;
 const RENEW_MS = 20_000;
+// A push commits through the workspace's page lane, so its own waits stay bounded: a lock a reconcile or a pass holds
+// cannot park the lane for every source in the workspace.
+const PUSH_LOCK_MS = 30_000;
+const PUSH_STATEMENT_MS = 2 * 60_000;
 const SLACK_TOLERANCE_S = 300;
 // Request headers never handed to module code.
 const PRIVATE_HEADERS = new Set(["authorization", "proxy-authorization", "cookie"]);
@@ -86,13 +90,21 @@ export async function push(deps: PushDeps, ws: WorkspaceId, key: { source: strin
     for (let i = 0; i === 0 || i < a.items.length; i += CHUNK) {
       const last = i + CHUNK >= a.items.length;
       const items = a.items.slice(i, i + CHUNK);
-      const out = await deps.store.tx(async (tx) =>
-        commitPage(tx, ws, full, { items, done: true, ...(last && a.position !== undefined ? { position: a.position } : {}), ...(last && a.state ? { state: a.state } : {}) }, guard, {
-          decl: src.decl,
-          attests: deps.attests(src.connection),
-          writes: await writesOf(deps, tx, ws, src),
-          now: deps.now(),
-        }),
+      const out = await serialPage(
+        deps.store,
+        ws,
+        () =>
+          deps.store.tx(async (tx) => {
+            await tx.query(`set local statement_timeout = '${PUSH_STATEMENT_MS} ms'`);
+            await tx.query(`set local lock_timeout = '${PUSH_LOCK_MS} ms'`);
+            return commitPage(tx, ws, full, { items, done: true, ...(last && a.position !== undefined ? { position: a.position } : {}), ...(last && a.state ? { state: a.state } : {}) }, guard, {
+              decl: src.decl,
+              attests: deps.attests(src.connection),
+              writes: await writesOf(deps, tx, ws, src),
+              now: deps.now(),
+            });
+          }),
+        PUSH_LOCK_MS,
       );
       if ("kind" in out) return out;
       if (last) break;

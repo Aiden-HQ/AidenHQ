@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, SandboxId, TaskId, UserId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, checkOwnerCall, close, comment, connectionGrants, createTask, enqueue, fleetStatus, itemOwner, raiseIncident, resumeWait, startScheduler, syncModuleSubscriptions } from "../../src/work/index.ts";
+import { agentReview, checkOwnerCall, close, comment, connectionGrants, createTask, enqueue, fleetStatus, itemOwner, raiseIncident, recordKernelStall, resumeWait, startScheduler, syncModuleSubscriptions } from "../../src/work/index.ts";
+import { dueClock } from "../../src/proc/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { boardHost, external, world, type Delivered, type World } from "../fixture.ts";
@@ -1462,7 +1463,9 @@ async function silentWorld() {
     );
   };
   const silent = async (readAt = view) => (await x.tx((t) => fleetStatus(t.tx, t.ws, readAt))).all_sources_silent.items;
-  return { q, ws: x.ws, view, at, source, pass, beat, silent };
+  const status = (readAt = view) => x.tx((t) => fleetStatus(t.tx, t.ws, readAt));
+  const stall = (a: { at: Date; ms: number; by: "kernel" | "watchdog"; killed?: boolean }) => recordKernelStall({ pool: x.db.owner.pool }, a);
+  return { q, ws: x.ws, view, at, source, pass, beat, silent, status, stall };
 }
 
 test("an all-sources gap is named when the kernel ticked straight through it; a host sleep or a restart inside it is an expected note", async () => {
@@ -1494,6 +1497,50 @@ test("an all-sources gap is named when the kernel ticked straight through it; a 
   expect(await g.silent()).toEqual([expect.objectContaining({ expected: false, reason: expect.stringContaining("scheduler is not ticking") })]);
   await g.beat({ age: 900, suspendedAt: g.at(300) });
   expect(await g.silent()).toEqual([expect.objectContaining({ expected: true, reason: expect.stringContaining("suspended") })]);
+}, 60_000);
+
+test("the kernel records its own event loop stall as a fleet-status fact", async () => {
+  const ww = await world();
+  w = ww;
+  const s = startScheduler(ww.core.store, { engine: ww.core.engine, now: () => new Date(Date.now() + ww.clock.offsetMs), attests: () => false }, { clock: dueClock(ww.core.store.pool, { tickMs: 3_600_000 }), stallMs: 50, stallBeatMs: 20 });
+  try {
+    // Block this process's event loop past the watcher's threshold, as a source pass's synchronous work did live.
+    const end = performance.now() + 250;
+    while (performance.now() < end) {}
+    await until("the stall recorded on the heartbeat", async () => {
+      const row = (await ww.q("select events from core.kernel_heartbeat where workspace_id = $1", [ww.ws]))[0];
+      return row?.events?.some((e: { kind?: string; by?: string }) => e.kind === "stall" && e.by === "kernel") ? true : undefined;
+    }, 3_000);
+    const status = await ww.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+    expect(status.kernel_stalls.items).toContainEqual(expect.objectContaining({ by: "kernel", killed: false }));
+  } finally {
+    await s.close();
+  }
+}, 30_000);
+
+test("a kernel event loop stall or watchdog kill is a fleet-status incident: listed in kernel_stalls and never excused as a host sleep", async () => {
+  const g = await silentWorld();
+  await g.source("github", { since: g.at(3600), live: g.at(3600), next: g.at(600) });
+  await g.pass("github", g.at(1800));
+  // The watchdog kills the silent kernel and records it; the restarted kernel's boot mark lies inside the same gap.
+  await g.beat({ age: 60, boot: 300 });
+  await g.stall({ at: g.at(150), ms: 240_000, by: "watchdog", killed: true });
+  const watchdog = await g.silent();
+  expect(watchdog).toEqual([expect.objectContaining({ expected: false, reason: expect.stringContaining("event loop stalled") })]);
+  expect(watchdog[0]?.reason).toContain("watchdog");
+  expect((await g.status()).kernel_stalls.items).toEqual([expect.objectContaining({ ms: 240_000, by: "watchdog", killed: true })]);
+  // A stall the kernel recorded itself after its loop recovered is an incident too, with its own reason.
+  await g.q("update core.kernel_heartbeat set events = (select coalesce(jsonb_agg(e), '[]'::jsonb) from jsonb_array_elements(events) e where e->>'kind' = 'stall' and e->>'by' = 'kernel') where workspace_id = $1", [g.ws]);
+  await g.stall({ at: g.at(60), ms: 20_000, by: "kernel" });
+  expect(await g.silent()).toEqual([expect.objectContaining({ expected: false, reason: expect.stringContaining("recovered") })]);
+  expect((await g.status()).kernel_stalls.items.map((s) => [s.by, s.killed])).toEqual([["kernel", false]]);
+  // Only the last two hours are listed for the Steward; an older stall stays on the heartbeat until its events window ages out.
+  await g.stall({ at: g.at(3 * 3600), ms: 10_000, by: "kernel" });
+  expect((await g.status()).kernel_stalls.items.map((s) => s.by)).toEqual(["kernel"]);
+  // A stall recorded before the kernel ever wrote a heartbeat creates the row, so the fact is kept even then.
+  await g.q("delete from core.kernel_heartbeat where workspace_id = $1", [g.ws]);
+  await g.stall({ at: g.at(30), ms: 16_000, by: "watchdog", killed: true });
+  expect((await g.status()).kernel_stalls.items).toEqual([expect.objectContaining({ ms: 16_000, by: "watchdog", killed: true })]);
 }, 60_000);
 
 test("a suspend mark at the wake beat explains a closed gap that ended just before it, while a non-overlapping span does not", async () => {

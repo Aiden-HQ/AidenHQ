@@ -19,7 +19,7 @@ import { routineModel } from "./routine-model.ts";
 import { renderRoutineBody } from "./routine-body.ts";
 import { closeOffModuleIncidents, stalledIncidents } from "./incidents.ts";
 import { drainUnarmed, sweepUnarmed } from "./unarmed.ts";
-import { HEARTBEAT_KEEP_MS, SUSPEND_GRACE_MS } from "./heartbeat.ts";
+import { HEARTBEAT_KEEP_MS, KERNEL_STALL_MS, recordKernelStall, SUSPEND_GRACE_MS } from "./heartbeat.ts";
 
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -309,7 +309,7 @@ async function writeKernelHeartbeat(store: Store, now: Date, boot: Date, writers
 }
 
 // `due` adds another module's timed work to this one loop (the source runner's passes), and `retain` its hourly retention.
-export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolean; clock?: DueClock; owner?: Store; reconcile?: () => Promise<void>; due?: DueStep[]; retain?: () => Promise<void> } = {}) {
+export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolean; clock?: DueClock; owner?: Store; reconcile?: () => Promise<void>; due?: DueStep[]; retain?: () => Promise<void>; stallMs?: number; stallBeatMs?: number } = {}) {
   const inWs: InWs = (ws, fn) =>
     store.tx(async (tx) => {
       await tx.query(`set local statement_timeout = '${STATEMENT_MS} ms'`);
@@ -335,6 +335,19 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   const boot = kernelStart(opened);
   const heartbeat = (now = deps.now()) => writeKernelHeartbeat(store, now, boot, opened);
   const tick = (now = deps.now()) => writeKernelHeartbeat(store, now, boot, opened, { scheduler: true });
+  // The event loop's own liveness: a timer that fires this late means the loop was blocked. A stall is recorded for
+  // fleet_status even when it recovers before the watchdog's two intervals (it still delayed worker pings and HTTP).
+  const STALL_BEAT_MS = o.stallBeatMs ?? 1_000;
+  const stallMs = o.stallMs ?? KERNEL_STALL_MS;
+  let expectedAt = performance.now() + STALL_BEAT_MS;
+  const stallWatch = setInterval(() => {
+    const at = performance.now();
+    const late = at - expectedAt;
+    expectedAt = at + STALL_BEAT_MS;
+    if (late < stallMs) return;
+    void recordKernelStall(store, { at: new Date(), ms: Math.round(late), by: "kernel" }).catch((err: unknown) => log("error", "scheduler", "recording a kernel stall failed", err));
+  }, STALL_BEAT_MS);
+  stallWatch.unref?.();
   // Resolves once this process's boot is recorded (unconditionally on the first pass): delivery health's first look waits on
   // it, so a backlog queued while the kernel was down is not read against uptime the kernel never had.
   let booted: (recorded: boolean) => void = () => undefined;
@@ -579,6 +592,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     heartbeat,
     booted: ready,
     async close() {
+      clearInterval(stallWatch);
       await Promise.all([loop.close(), routines.close()]);
       if (!bootRecorded) booted(false);
       await reconciling.idle();

@@ -259,6 +259,7 @@ export async function sourceFleetLists(tx: Tx, ws: string, now: Date) {
                          and exists (select 1 from src_meta.ingest_run q2 where q2.workspace_id = $1 and ${pass("q2")} and q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends))),
        pg as (select pg_postmaster_start_time() as started),
        marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind, coalesce((e->>'ms')::bigint, 0) as ms,
+                        e->>'by' as by, coalesce((e->>'killed')::boolean, false) as killed,
                         coalesce((e->>'prev_at')::timestamptz, (e->>'at')::timestamptz - make_interval(secs => coalesce((e->>'ms')::bigint, 0)::double precision / 1000.0)) as prev_at
                  from hb cross join lateral jsonb_array_elements(hb.events) e),
        stop as (select g.starts, g.ends,
@@ -266,6 +267,10 @@ export async function sourceFleetLists(tx: Tx, ws: string, now: Date) {
                        (g.ends is not null and pg.started between g.starts and g.ends) or (g.ends is null and pg.started between g.starts and $2 and pg.started >= $2 - interval '10 minutes') as pg_now,
                        exists (select 1 from marks m where m.kind = 'boot' and m.at between g.starts and coalesce(g.ends, $2)
                               and (g.ends is not null or m.at >= $2 - interval '10 minutes')) as booted,
+                       -- A kernel stall mark in the gap (the kernel's own or the watchdog's kill) is an incident, never excused as
+                       -- a host sleep or a deliberate restart.
+                       exists (select 1 from marks m where m.kind = 'stall' and m.at between g.starts and coalesce(g.ends, $2)) as stalled,
+                       exists (select 1 from marks m where m.kind = 'stall' and m.killed and m.at between g.starts and coalesce(g.ends, $2)) as stall_kill,
                        -- A sleep mark's ms lies somewhere in [prev_at, at]: a delayed wake beat puts at after the
                        -- sleep. Excuse the gap only when every placement of that span overlaps it.
                        exists (select 1 from marks m where m.kind = 'suspend' and m.at <= $2
@@ -279,11 +284,12 @@ export async function sourceFleetLists(tx: Tx, ws: string, now: Date) {
                 from gaps g left join hb h on true cross join pg)
        select s.starts as since, s.ends as until, floor(extract(epoch from coalesce(s.ends, $2) - s.starts) * 1000)::bigint as gap_ms,
          -- Only the host-not-running evidence excuses a gap: a boot or suspend mark in it, or the kernel/postgres starting
-         -- inside it. A live but stale heartbeat is the scheduler wedged on an awake host, so it raises an incident, not a note.
-         coalesce(s.pg_now, false) or coalesce(s.boot_now, false) or coalesce(s.booted, false) or coalesce(s.slept, false) as expected,
-         -- Host-not-running evidence names the reason first, so a note says what explained the gap (a stale heartbeat is only
-         -- reported when nothing did, and then it is an incident).
-         case when coalesce(s.pg_now, false) then 'postgres started inside the gap'
+         -- inside it. A kernel stall mark, or a live but stale heartbeat, is an incident, not a note.
+         (not coalesce(s.stalled, false)) and (coalesce(s.pg_now, false) or coalesce(s.boot_now, false) or coalesce(s.booted, false) or coalesce(s.slept, false)) as expected,
+         -- A stall is named first (the watchdog's kill is not a clean restart); host-not-running evidence names what explained
+         -- the gap next, and a stale heartbeat is reported when nothing did.
+         case when coalesce(s.stalled, false) then 'the kernel event loop stalled' || case when coalesce(s.stall_kill, false) then ': the watchdog killed and restarted it' else ': the kernel recovered and recorded it' end
+              when coalesce(s.pg_now, false) then 'postgres started inside the gap'
               when coalesce(s.boot_now, false) or coalesce(s.booted, false) then 'the kernel started inside the gap'
               when coalesce(s.slept, false) then 'the host was suspended: the kernel saw wall time pass that its monotonic clock did not'
               when coalesce(s.stale, false) then 'the kernel heartbeat stopped while the process ran: the scheduler is not ticking'

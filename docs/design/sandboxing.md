@@ -87,7 +87,9 @@ daemon's default build network, not in a gVisor box. Only trusted repos reach it
 
 A module's code runs in a worker that is a child of the kernel, inside a `bwrap` sandbox: no network, a cleared environment,
 read-only bundles, no vault. Workers hold no credentials and reach the database, events, HTTP, secrets and connections only
-through host calls checked against a capability token ([ADR 0014](../adr/0014-module-host-and-sandbox.md)). A module service
+through host calls checked against a capability token ([ADR 0014](../adr/0014-module-host-and-sandbox.md)). A module that
+declares sources runs in its own `src:<module>` worker, apart from the shared `official` worker, so a source call that blocks
+its event loop restarts only that module's worker. A module service
 or third-party code that needs a container runs under gVisor, and stays off where the host has none. A third-party module
 otherwise holds an official module's powers as the owner grants them at install; what keeps it apart is isolation (its own
 worker, a sandboxed build, kernel-made credentialed calls, digest-pinned app images, a check cache volume of its own,

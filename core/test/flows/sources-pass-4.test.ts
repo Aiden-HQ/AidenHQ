@@ -187,6 +187,45 @@ test("every pass runs from the scheduler with no engine run, and the sweep relea
 
 // A pass holds its scope row and writes it twice in one transaction (the second write re-checks the row's foreign key to the
 // account); a reconcile holds the account row and then wants the scope row. The write must not need what the reconcile holds.
+test("an expired claim is released with its interrupted pass finished, leaving no running ingest row", () =>
+  run({}, async (s) => {
+    await s.connect();
+    await s.idle();
+    const scope = "acct/c1";
+    // A pass that wrote its start marker and died before finishing, its claim left to expire.
+    await s.w.db.owner.pool.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, status) values ($1, 'test', $2, $3, 'running')", [s.w.ws, scope, new Date(s.now().getTime() - 60_000)]);
+    await s.w.q("update core.source_scopes set live_run = 'dead', live_until = now() - interval '1 minute' where workspace_id = $1 and source = 'test' and account = 'acct' and scope = 'c1'", [s.w.ws]);
+    await s.api.due();
+    const released = await s.scope();
+    expect(released.live_run).toBeNull();
+    expect(released.last_error).toBe("the pass's run ended without finishing");
+    expect(await s.w.q("select status from src_meta.ingest_run where source = 'test' and scope = $1 and status = 'running'", [scope])).toEqual([]);
+    const finished = (await s.w.q("select error, status, finished_at from src_meta.ingest_run where source = 'test' and scope = $1 and error is not null order by id desc limit 1", [scope]))[0];
+    expect(finished).toMatchObject({ error: "the pass's run ended without finishing", status: null });
+    expect(finished?.finished_at).not.toBeNull();
+  }), 30_000);
+
+test("a recovery walk's refused fresh cursor records its failure without finishing the running pass marker", () =>
+  run({ cursor: "time", overlapMs: 10 * MIN, pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const before = Number((await s.w.q("select coalesce(max(id), 0) as id from src_meta.ingest_run where workspace_id = $1 and source = 'test' and scope = 'acct/c1'", [s.w.ws]))[0].id);
+    // The live cursor is refused, its replacement owes a recovery walk, and the walk refuses two fresh history cursors in a row.
+    const refuseHistory = (_: unknown, mode: "live" | "history") => {
+      if (mode === "live") {
+        v.script.unshift(refuseHistory);
+        return undefined;
+      }
+      return { cursorInvalid: true as const };
+    };
+    v.script.push(() => ({ cursorInvalid: true as const }), refuseHistory, refuseHistory);
+    await s.nextPass();
+    const rows = await s.w.q("select live_run, status, error, finished, finished_at is not null as closed from src_meta.ingest_run where workspace_id = $1 and source = 'test' and scope = 'acct/c1' and id > $2 order by id", [s.w.ws, before]);
+    // The pass's own marker was finished by its ended transition, never by the nonterminal walk failure.
+    expect(rows.filter((r) => r.live_run !== null)).toEqual([{ live_run: expect.any(String), status: null, error: null, finished: true, closed: true }]);
+    expect(rows.filter((r) => r.error === "history walk: the vendor refused a fresh history cursor too")).toHaveLength(1);
+  }), 30_000);
+
 test("a reconcile overlapping a pass's scope write never deadlocks", () =>
   run({}, async (s) => {
     await s.connect();
