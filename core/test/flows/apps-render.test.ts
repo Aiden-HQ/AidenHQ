@@ -186,6 +186,9 @@ test("a page's answer is capped, a screenshot rides along only when the answer f
   expect(await w.read("app_view", { name: "site", width: 100 })).toMatchObject({ kind: "failed" });
   expect(await w.read("app_view", { name: "nope" })).toMatchObject({ kind: "failed" });
   expect(w.fake.runs).toHaveLength(before);
+  // A ':' is a legal path character (an id can embed an ISO timestamp), so the render reaches the launcher with it intact.
+  await w.ok("app_view", { name: "site", path: "/incidents/abc-2026-12-26T16:15:06Z" });
+  expect(JSON.parse(w.fake.runs.at(-1)?.input ?? "{}")).toMatchObject({ url: "http://gate:3132/incidents/abc-2026-12-26T16:15:06Z" });
 }, 60_000);
 
 test("app_check probes every declared agent API prefix", () => {

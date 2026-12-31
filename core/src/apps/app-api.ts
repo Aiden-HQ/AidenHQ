@@ -16,7 +16,8 @@ type ApiDecl = {
 
 /** An exact route entry: `METHOD /path`, `{name}` standing for exactly one segment. undefined in `segments`: a {name}. */
 type Route = { method: Method; segments: (string | undefined)[] };
-const SEGMENT = /^(?:([A-Za-z0-9._~-]+)|\{([A-Za-z0-9_]+)\})$/;
+const badSegment = (s: string) => s.startsWith(";") || /^(\.|\.\.)(;|$)/.test(s);
+const SEGMENT = /^(?:([A-Za-z0-9._~!$&'()*+,;=:@-]+)|\{([A-Za-z0-9_]+)\})$/;
 const segmentsOf = (p: string) => p.slice(1).split("/");
 
 /** A caller's `api.paths` entry read as one exact route, or undefined for a bare path, which stays a prefix. */
@@ -26,7 +27,7 @@ export function parseRoute(entry: string): Route | undefined {
   const parts = segmentsOf(path).map((s) => SEGMENT.exec(s));
   const segments: (string | undefined)[] = [];
   for (const m of parts) {
-    if (!m || m[1] === "." || m[1] === "..") return undefined;
+    if (!m || (m[1] !== undefined && badSegment(m[1]))) return undefined;
     segments.push(m[2] !== undefined ? undefined : m[1]);
   }
   return { method, segments };
@@ -36,7 +37,7 @@ export function parseRoute(entry: string): Route | undefined {
 export function plainPath(path: string): string {
   const [p = "", ...q] = path.split("?");
   const query = q.join("?");
-  if (!/^\/[A-Za-z0-9._~/-]*$/.test(p) || p.includes("//") || p.split("/").some((s) => s === "." || s === "..")) throw new Error(`bad path ${JSON.stringify(path)}: a plain absolute path, no '..', '//' or escapes`);
+  if (!/^\/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$/.test(p) || p.includes("//") || p.split("/").some(badSegment)) throw new Error(`bad path ${JSON.stringify(path)}: a plain absolute path, only A-Z a-z 0-9 . _ ~ ! $ & ' ( ) * + , ; = : @ - / in the path (no '..', '//' or % escapes)`);
   if (q.length > 1 || !/^[A-Za-z0-9._~=&%+,:-]*$/.test(query)) throw new Error(`bad query string in ${JSON.stringify(path)}`);
   return p;
 }

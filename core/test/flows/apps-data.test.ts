@@ -252,6 +252,23 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
 }, 120_000);
 
+test("a ':' path segment reaches dispatch for app_api and app_query; traversal, escapes and malformed paths are refused", async () => {
+  const a = await dataWorld();
+  const id = "abc-2026-12-26T16:15:06Z";
+  // ':' is a legal RFC 3986 path character (an id can embed an ISO timestamp): both data tools accept it and dispatch.
+  const api = await a.write("app_api", { name: "tracker", method: "POST", path: `/api/agent/incidents/${id}`, body: { t: 1 } });
+  expect(api).toMatchObject({ status: 200 });
+  expect(a.sent.at(-1)).toMatchObject({ method: "POST", url: `http://10.232.0.5:8080/api/agent/incidents/${id}` });
+  const query = String(await a.read("app_query", { name: "tracker", path: `/api/read/incidents/${id}` }));
+  expect(query).toContain(`GET /api/read/incidents/${id} -> 200`);
+  expect(a.sent.at(-1)).toMatchObject({ method: "GET", url: `http://10.232.0.5:8080/api/read/incidents/${id}` });
+  // The refusals hold: empty segments, dot segments, '%' escapes, a second '?', whitespace, fragments and non-ASCII.
+  for (const bad of ["/api/agent//x", "/api/agent/../x", "/api/agent/..;/admin", "/api/agent/;x/admin", "/api/agent/a%2fb", "/api/agent/x?a=1?b", "/api/agent/x y", "/api/agent/x#frag", "/api/agent/x\u00e9"]) {
+    expect(await a.write("app_api", { name: "tracker", method: "POST", path: bad }), bad).toMatchObject({ ok: false, error: expect.stringContaining("bad ") });
+    expect(await a.fails(() => a.read("app_query", { name: "tracker", path: bad.replace("/api/agent/", "/api/read/") })), bad).toContain("bad ");
+  }
+}, 120_000);
+
 test("an app_api call forwards a budget past 30 s and records the answer delivered, with no owner confirmation", async () => {
   const a = await dataWorld("late");
   const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'tracker-bot'", [a.ws]))[0]?.id);
