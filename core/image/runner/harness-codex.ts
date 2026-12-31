@@ -36,6 +36,10 @@ export const sessionCatalog = (raw: string, models: readonly string[], toolless 
   return JSON.stringify({ models: toolless ? noTools(entries) : entries });
 };
 
+/** The shipped catalog: the checkout's copy beside the runner when present (repository tests read the file under test), else the image's installed copy. */
+export const shippedCatalog = (repo = join(import.meta.dirname, "..", "codex-model-catalog.json"), installed = CODEX_MODEL_CATALOG): string =>
+  readFileSync(existsSync(repo) ? repo : installed, "utf8");
+
 export function codexArgv(spec: SessionSpec, catalog = CODEX_MODEL_CATALOG): string[] {
   const p = "model_providers.aidenhq";
   const c = (kv: string) => ["-c", kv];
@@ -301,8 +305,7 @@ export const codex: Harness = {
       calls.clear();
       if (mcpWait) settleMcp(why);
     };
-    // The image keeps the shipped catalog at CODEX_MODEL_CATALOG; a test running the runner from the repo reads it beside image/.
-    const shipped = readFileSync(existsSync(CODEX_MODEL_CATALOG) ? CODEX_MODEL_CATALOG : join(import.meta.dirname, "..", "codex-model-catalog.json"), "utf8");
+    const shipped = shippedCatalog();
     const catalog = join(o.stateDir, "models.json");
     const tmp = `${catalog}.tmp`;
     rmSync(tmp, { force: true });
@@ -323,10 +326,11 @@ export const codex: Harness = {
           recordMcp(m.params ?? {});
           return;
         }
-        // Codex delivers subagent threads' notifications on the same connection; once the run's thread is known, only it drives the turn.
+        // Codex delivers subagent threads' notifications on the same connection: their finished commands, edits, searches
+        // and running-call output still count as progress, but only the run's own thread drives its turn and message.
         const tid = m.params?.threadId;
-        if (m.id === undefined && ownThread !== "" && typeof tid === "string" && tid !== ownThread) return;
-        const refused = missingTool(m);
+        const child = m.id === undefined && ownThread !== "" && typeof tid === "string" && tid !== ownThread;
+        const refused = child ? undefined : missingTool(m);
         if (!missing && refused !== undefined) {
           missing = refused;
           forgetSession(o.stateDir);
@@ -336,7 +340,8 @@ export const codex: Harness = {
         }
         if (m.method === "item/started" && WORK_ITEMS.has(m.params?.item?.type ?? "")) steps++;
         timed.read(m);
-        report(o, facts.read(m));
+        if (!child || m.params?.item?.type !== "agentMessage") report(o, facts.read(m));
+        if (child) return;
         if (m.id !== undefined && m.method) {
           proc.child.stdin?.write(`${JSON.stringify({ id: m.id, error: { code: -32601, message: "not supported" } })}\n`);
         } else if (m.id !== undefined) {

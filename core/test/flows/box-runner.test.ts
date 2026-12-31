@@ -13,7 +13,7 @@ import { AgentSessionSpec, KERNEL_ANSWER, KERNEL_WAIT_MS, type ProgressFact, Ses
 import { ListenerUnreachable, listenerReachable, mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
 import { BundleUnavailable } from "../../image/runner/clone.ts";
 import { kernelInbox, kernelStream } from "../../image/runner/kernel.ts";
-import { CODEX_MODEL_CATALOG, codex, codexArgv, sessionCatalog, toollessCatalog } from "../../image/runner/harness-codex.ts";
+import { CODEX_MODEL_CATALOG, codex, codexArgv, sessionCatalog, shippedCatalog, toollessCatalog } from "../../image/runner/harness-codex.ts";
 import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
 import { loadSession, MCP_ASK_MS, saveSession, type Harness, type HarnessOpts, type HarnessResult, type Inbox } from "../../image/runner/harness.ts";
 import { until } from "../until.ts";
@@ -105,6 +105,15 @@ test("a session catalog offers only the allowed models, hiding them when none sh
   const none = models(sessionCatalog(shipped, ["gpt-6-luna"]));
   expect(none.length).toBeGreaterThan(0);
   expect(none.every((m) => m.visibility === "hide")).toBe(true);
+});
+
+test("the runner reads the checkout's catalog rather than an older installed copy", () => {
+  const repo = join(tmp, "checkout-catalog.json");
+  const installed = join(tmp, "installed-catalog.json");
+  writeFileSync(repo, "checkout");
+  writeFileSync(installed, "installed");
+  expect(shippedCatalog(repo, installed)).toBe("checkout");
+  expect(shippedCatalog(join(tmp, "absent-catalog.json"), installed)).toBe("installed");
 });
 
 // A repo the stand-in kernel serves as the listener does: its HEAD and default branch.
@@ -817,11 +826,12 @@ test("a planted models.json link is replaced, not followed, when the session cat
   expect(lstatSync(join(r.state, "models.json")).isSymbolicLink()).toBe(false);
 });
 
-test("a subagent thread's completion, error and messages do not end or drive the parent turn", async () => {
+test("a subagent thread's completion, error and messages do not end or drive the parent turn, while its work counts as progress", async () => {
   const r = await turn({ FAKE_CODEX_MODE: "subagent", FAKE_CODEX_HOLD_MS: "50" }, scripted([]).inbox);
-  expect(r.result).toMatchObject({ exit: "done", final: "all done", session: "thr-1", steps: 0 });
+  expect(r.result).toMatchObject({ exit: "done", final: "all done", session: "thr-1", steps: 1 });
   expect(r.deltas.join("")).toBe("all done");
-  expect(r.steps.join("\n")).not.toContain("child");
+  expect(r.steps).toContain("Running child command");
+  expect(r.steps.join("\n")).not.toContain("child said");
 });
 
 test("a subagent thread's terminal error does not turn the parent's interrupted turn into a failure", async () => {
