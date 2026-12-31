@@ -143,7 +143,7 @@ routines:
     agent: fleet-steward
     catch_up: latest
     description: |
-      Today is {{date}}. Follow your knowledge-daily skill, then close this task with a short count summary.
+      Today is {{date}}. Follow your knowledge-daily skill, then close this task with the exact completion line the skill names.
     concurrency: coalesce_if_active
     schedules:
       - { schedule: "30 6 * * *", timezone: "${settings.timezone}", label: "daily" }
