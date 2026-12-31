@@ -17,7 +17,7 @@ RUN corepack enable
 RUN sed -i \
       -e "s|^overrides:\$|overrides:\n  cross-spawn: '7.1.1'\n  dompurify: '3.5.0'\n  domutils: '4.1.0'\n  parse5: '8.1.1'\n  sanitize-html: '2.18.2'|" \
       -e "s|'js-yaml@3': '[^']*'|'js-yaml@3': '3.15.3'|" \
-      -e "s|^minimumReleaseAgeExclude: \[\]\$|minimumReleaseAgeExclude:\n  - cross-spawn\n  - dompurify\n  - domutils\n  - parse5\n  - sanitize-html\n  - js-yaml|" \
+      -e "s|^minimumReleaseAgeExclude: \[\]\$|minimumReleaseAgeExclude:\n  - cross-spawn\n  - dompurify\n  - domutils\n  - parse5\n  - sanitize-html\n  - js-yaml@3.15.3|" \
       pnpm-workspace.yaml
 RUN pnpm install --lockfile-only --ignore-scripts
 RUN pnpm install --frozen-lockfile --ignore-scripts
