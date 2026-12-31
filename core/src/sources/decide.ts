@@ -220,7 +220,9 @@ export type ScopeEffect =
   | { kind: "disposition"; d: Disposition }
   | { kind: "event"; event: "source.resync_needed" | "source.resynced"; body: Record<string, Json> }
   // `failure`: why a pass failed, as decided here (product telemetry counts it; the error text stays local).
-  | { kind: "ingest_run"; status: "gap" | "retired" | null; detail?: string; error?: string; failure?: IngestFailure; finished?: boolean }
+  // `run`: the pass whose start marker this effect finishes; `drop`: the pass was released before reading anything, so its
+  // start marker is removed instead of finished.
+  | { kind: "ingest_run"; status: "gap" | "retired" | null; detail?: string; error?: string; failure?: IngestFailure; finished?: boolean; drop?: true; run?: string }
   | { kind: "purge" }
   // Resolves the scope's open `window_expired` rows inside `from`..`to` that overlap none of `except` (what the walk could not serve).
   | { kind: "resolve_window"; from: string; to: string; except: { from: string; to: string }[] };
@@ -562,7 +564,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     }
     case "released": {
       if (!mine) return { refused: "superseded" };
-      return { state: { ...s, liveRun: null }, effects: [] };
+      return { state: { ...s, liveRun: null }, effects: [{ kind: "ingest_run", status: null, drop: true, run: e.run }] };
     }
     case "lost": {
       if (!mine) return { refused: "superseded" };
@@ -571,7 +573,8 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A run that died is not an authorization answer: a scope waiting for the owner keeps its state and its authorization delay.
       const floor = s.state === "needs_authorization" || backedOff(s) ? new Date(now.getTime() + authBackoff(s.auth?.fails ?? 0)) : retry;
       const nextAt = s.nextAt && s.nextAt > floor ? s.nextAt : floor > retry ? floor : retry;
-      return { state: { ...s, liveRun: null, fails, lastError: "the pass's run ended without finishing", nextAt }, effects: [] };
+      // The interrupted pass's start marker is finished as failed, so no run is left looking alive after its claim was released.
+      return { state: { ...s, liveRun: null, fails, lastError: "the pass's run ended without finishing", nextAt }, effects: [{ kind: "ingest_run", status: null, error: "the pass's run ended without finishing", failure: "error", run: e.run }] };
     }
   }
 }

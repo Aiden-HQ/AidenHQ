@@ -6,7 +6,7 @@ import { append, lockHead } from "../events/index.ts";
 import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId, log } from "../kinds/index.ts";
 import { dueRows, keyedSerial, within, type DueRows, type DueStep } from "../proc/index.ts";
 import { scopesEmpty, sourceEmpty, type RowsQuery, type Store, type Tx } from "../store/index.ts";
-import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
+import { applyEffects, CHUNK, commitPage, disposition, loadScope, serialPage, STATE_MAX, subjectOf, transition } from "./commit.ts";
 import { accountLimit, emitsEvents, fedOf, fetchFrom, gapFrom, hasHistory, historyStart, PAGE_RESTARTS, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
@@ -121,6 +121,9 @@ async function boundedTx<T>(store: Pick<Store, "tx">, bound: Bound, fn: (tx: Tx)
   });
 }
 const passTx = <T>(deps: Pick<SourcesDeps, "store">, fn: (tx: Tx) => Promise<T>): Promise<T> => boundedTx(deps.store, STEP, fn);
+// A source page transaction serializes with the workspace's other page commits before it opens a pooled connection; a page
+// waits no longer for the lane than it could wait for a lock inside the transaction.
+const pageTx = <T>(deps: Pick<SourcesDeps, "store">, ws: WorkspaceId, fn: (tx: Tx) => Promise<T>): Promise<T> => serialPage(deps.store, ws, () => passTx(deps, fn), STEP.lockMs);
 // Postgres raises 55P03 when a bounded lock wait runs out: the row is busy, not the write broken.
 const lockContended = (err: unknown): boolean => {
   const e = z.object({ code: z.string() }).safeParse(err);
@@ -141,9 +144,9 @@ function withPassDeadline<T>(work: Promise<T>, began: Date, label: string, now: 
 
 // The start row is a diagnostic, never a reason to hold a shared connection: its own transaction bounds the insert on
 // the server, so a lock wait aborts and the client returns to the pool instead of parking the pass's heartbeats.
-async function writeStartRow(store: Pick<Store, "tx">, row: { ws: WorkspaceId; source: string; scope: string; at: Date }): Promise<void> {
+async function writeStartRow(store: Pick<Store, "tx">, row: { ws: WorkspaceId; source: string; scope: string; at: Date; run: string }): Promise<void> {
   await boundedTx(store, { statementMs: START_ROW_MS }, async (tx) => {
-    await tx.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, error, status) values ($1, $2, $3, $4, null, null, 'running')", [row.ws, row.source, row.scope, row.at]);
+    await tx.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, error, status, live_run) values ($1, $2, $3, $4, null, null, 'running', $5)", [row.ws, row.source, row.scope, row.at, row.run]);
   });
 }
 
@@ -264,7 +267,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
   const label = `${input.source}/${input.account}/${input.scope}`;
   const began = deps.now();
   try {
-    await bounded(writeStartRow(deps.store, { ws: input.ws, source: input.source, scope: `${input.account}/${input.scope}`, at: began }), START_ROW_MS, `the ingest start row for ${label}`);
+    await bounded(writeStartRow(deps.store, { ws: input.ws, source: input.source, scope: `${input.account}/${input.scope}`, at: began, run: ctx.runId }), START_ROW_MS, `the ingest start row for ${label}`);
   } catch (err) {
     log("warn", "sources", `ingest start row not written for ${label}: ${errText(err).slice(0, 300)}`);
   }
@@ -367,7 +370,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
   } catch (err) {
     if (err instanceof PassDeadline) return void (await recordOverrun());
     // A pass that failed releases its scope (S10), so a dead pass never parks it.
-    await passTx(deps, async (tx) => transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "lost", run: ctx.runId }, { decl: src.decl, now: deps.now() }));
+    await passTx(deps, async (tx) => transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "lost", run: ctx.runId }, { decl: src.decl, now: deps.now(), startedAt: began }));
     throw err;
   } finally {
     clearInterval(beat);
@@ -442,12 +445,13 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
       const history = hasHistory(s.historyDays) && s.liveSince === null && s.owedFrom === null ? await leased(ctx, () => startCursor(deps, src, key, historyStart(s.historyDays, liveSince), historyMs, liveSince), historyMs) : null;
       // The live cursor and, when the vendor lists only from `earliest`, the uncovered range commit together.
       const expired = history && "windowExpired" in history ? history.windowExpired.earliest : undefined;
-      const r = await passTx(deps, async (tx) => {
+      const startTx = async (tx: Tx) => {
         const head = expired === undefined ? undefined : await lockHead(tx, ws);
         const started = await transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "started", run: ctx.runId, live, history: history && !("windowExpired" in history) ? history : null, liveSince }, { decl: src.decl, now: deps.now() });
         if ("kind" in started || expired === undefined) return started;
         return transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "expired", run: ctx.runId, from: expired, to: liveSince.toISOString(), why: "the vendor can no longer list the history window" }, { decl: src.decl, now: deps.now(), ...(head ? { head } : {}) });
-      });
+      };
+      const r = await (expired === undefined ? passTx(deps, startTx) : serialPage(deps.store, ws, () => passTx(deps, startTx), STEP.lockMs));
       if ("kind" in r || expired !== undefined) return stop;
       return { done: false, stop: false, rows: 0 };
     }
@@ -530,7 +534,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     for (let i = 0; i === 0 || i < items.length; i += CHUNK) {
       const last = i + CHUNK >= items.length;
       const chunk = items.slice(i, i + CHUNK);
-      const out = await passTx(deps, async (tx) => {
+      const out = await pageTx(deps, ws, async (tx) => {
         const writes = await writesOf(deps, tx, ws, src);
         const cur = await loadScope(tx, ws, key, { lock: false });
         const guardCursor = walk === "live" ? (cur?.live ?? null) : (cur?.history ?? null);

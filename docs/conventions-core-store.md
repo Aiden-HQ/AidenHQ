@@ -38,7 +38,8 @@ cite them) for any change under `core/` that touches them; the other areas are `
   record. Effect keys and wait names come from the work item, never the run, so retries and contract successors find
   the first result.
 - **[R:core.page-transaction]** MUST: a source page's `src_*` rows, change log, events, module state and cursor commit in one
-  transaction (a page over 200 items in chunks, the cursor with the last). A page that can write a row or an event takes the workspace's
+  transaction (a page over 50 items in chunks, the cursor with the last), and page transactions serialize per workspace before
+  opening a pooled connection so waiting pages never park the pool on the head lock. A page that can write a row or an event takes the workspace's
   `events.heads` lock first, so warehouse `seq` and event positions follow commit order, and so does any scope transition that appends an event;
   a page that can write neither (an empty live poll) leaves the head alone; a vendor call never runs inside a transaction, and a page from a superseded pass writes nothing. Enforced by:
   `core/test/flows/sources-commit.test.ts`.

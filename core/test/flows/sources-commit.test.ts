@@ -2,7 +2,7 @@ import type { Cursor, ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { read } from "../../src/events/index.ts";
 import type { SourceKey } from "../../src/kinds/index.ts";
-import { commitPage, loadScope, sourceReader } from "../../src/sources/index.ts";
+import { applyEffects, commitPage, loadScope, sourceReader } from "../../src/sources/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { MESSAGE, objectOf, sourcesDb, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
@@ -61,6 +61,26 @@ async function run(o: Parameters<typeof setup>[0], fn: (s: S) => Promise<void>) 
     await s.w.close();
   }
 }
+
+test("a released pass drops only its own start marker, and a lost pass finishes only its own", () =>
+  run({}, async (s) => {
+    const begun = new Date(T.getTime());
+    const insert = (run: string, started: Date) =>
+      s.q("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, status, live_run) values ($1, 'test', 'acct/c1', $2, 'running', $3)", [s.w.ws, started, run]);
+    await insert("r1", begun);
+    await insert("r2", new Date(begun.getTime() + 1000));
+    const apply = (effect: Parameters<typeof applyEffects>[3][number], startedAt?: Date) =>
+      s.w.db.store.tx((tx) => applyEffects(tx, s.w.ws, key(), [effect], { decl: s.decl, now: new Date(begun.getTime() + 2000), ...(startedAt ? { startedAt } : {}) }));
+    // A released pass removes its own start marker; another run's row on the same scope stays.
+    await apply({ kind: "ingest_run", status: null, drop: true, run: "r1" }, begun);
+    expect((await s.q("select live_run from src_meta.ingest_run where source = 'test' and status = 'running'")).map((r) => r.live_run)).toEqual(["r2"]);
+    // A lost run finishes its own row as failed, even without its start instant (the sweep's release).
+    await apply({ kind: "ingest_run", status: null, error: "the pass's run ended without finishing", failure: "error", run: "r2" });
+    expect(await s.q("select live_run from src_meta.ingest_run where source = 'test' and status = 'running'")).toEqual([]);
+    expect(await s.q("select live_run, error, finished_at is not null as finished from src_meta.ingest_run where source = 'test' order by id")).toEqual([
+      { live_run: "r2", error: "the pass's run ended without finishing", finished: true },
+    ]);
+  }));
 
 test("page, rows, events and cursor commit together", () =>
   run({}, async (s) => {

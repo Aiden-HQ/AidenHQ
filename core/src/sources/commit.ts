@@ -4,14 +4,15 @@ import pg from "pg";
 import { z } from "zod";
 import { append, type HeldHead, lockHead, NOTICE_EVENT } from "../events/index.ts";
 import { isMap, type Refusal, refuse, type SourceKey, type WorkspaceId } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
+import type { Store, Tx } from "../store/index.ts";
 import { classify, deriveEvent, emitsEvents, owedOf, scopeStep, type Disposition, type ScopeEffect, type ScopeEvent, type ScopeState, type Up, type Walk } from "./decide.ts";
 import { schemaOf } from "./schema.ts";
 
 const ident = pg.escapeIdentifier;
 // One page transaction holds at most this many items; a larger page commits in chunks, and only its last chunk saves
-// the cursor.
-export const CHUNK = 200;
+// the cursor. A page writes under the workspace's event head, so a small chunk bounds how long every other source (and
+// the kernel's own appends) wait for it.
+export const CHUNK = 50;
 export const STATE_MAX = 8 * 1024 * 1024;
 // Change-log values are cut to about 4 KB.
 export type Guard =
@@ -22,6 +23,69 @@ export type Guard =
   | { kind: "webhook" };
 
 export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measured" | "unread" | "invalid"> & { items: unknown[]; silent?: boolean; position?: string };
+
+// Source pages commit through one lane per workspace: a page transaction waits for the workspace's event head before it
+// writes rows or events, and a transaction parked on that lock holds a pooled client. Serializing before the transaction
+// opens keeps the waiting pages off the pool, so a full sweep cannot starve the scheduler's claims or the kernel's reads.
+// Waiting for the lane is itself bounded (`waitMs`): a caller that gives up leaves the queue, and its page never runs later.
+type LaneSlot = { start: () => void; started: boolean };
+type Lane = { running: boolean; queue: LaneSlot[] };
+const pageLanes = new WeakMap<Store, Map<WorkspaceId, Lane>>();
+export function serialPage<T>(store: Store, ws: WorkspaceId, fn: () => Promise<T>, waitMs?: number): Promise<T> {
+  let byWs = pageLanes.get(store);
+  if (!byWs) {
+    byWs = new Map();
+    pageLanes.set(store, byWs);
+  }
+  let lane = byWs.get(ws);
+  if (!lane) {
+    lane = { running: false, queue: [] };
+    byWs.set(ws, lane);
+  }
+  const run = async (): Promise<T> => {
+    try {
+      return await fn();
+    } finally {
+      const next = lane!.queue.shift();
+      if (next) next.start();
+      else {
+        lane!.running = false;
+        if (byWs!.get(ws) === lane) byWs!.delete(ws);
+      }
+    }
+  };
+  if (!lane.running) {
+    lane.running = true;
+    return run();
+  }
+  return new Promise<T>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const slot: LaneSlot = {
+      started: false,
+      start: () => {
+        slot.started = true;
+        if (timer) clearTimeout(timer);
+        void run().then(resolve, reject);
+      },
+    };
+    lane!.queue.push(slot);
+    if (waitMs !== undefined) {
+      timer = setTimeout(() => {
+        if (slot.started) return;
+        const i = lane!.queue.indexOf(slot);
+        if (i >= 0) lane!.queue.splice(i, 1);
+        reject(new Error(`the source page lane was busy for ${Math.round(waitMs / 1000)} s`));
+      }, Math.max(0, waitMs));
+      timer.unref?.();
+    }
+  });
+}
+
+// Parsing and diffing a page's items is synchronous work on the kernel's event loop; yielding between items and events
+// keeps pings, heartbeats and HTTP answering while a page commits.
+const yieldLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+const YIELD_ITEMS = 8;
+const YIELD_EVENTS = 32;
 
 // What the page transaction needs beyond the rows: the source's declaration (from its load), whether its connection
 // attests, which tables bulk-off keeps writing, and the injected clock.
@@ -134,19 +198,34 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
       await append(tx, ws, { source: "core", sourceId: id, kind: e.event, actor: { kind: "system" }, body: { source: k.source, account: k.account, scope: k.scope, ...e.body }, at: ctx.now }, { head: ctx.head });
     } else if (e.kind === "ingest_run") {
       const startedAt = ctx.startedAt ?? ctx.now;
-      const values = [ws, k.source, `${k.account}/${k.scope}`, startedAt, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null, ctx.nextAt ?? null, e.failure ?? null];
+      const values = [ws, k.source, `${k.account}/${k.scope}`, startedAt, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null, ctx.nextAt ?? null, e.failure ?? null, e.run ?? null];
+      // $4 is the pass's start instant and $15 its run. A start marker written by a pass carries its run and matches exactly;
+      // one written before the run column (or seeded without it) matches by the start instant, or by the scope when the
+      // release cannot name one (the sweep's, after a claim expired).
+      const mine = "status = 'running' and (($15::text is not null and live_run = $15::text) or (($15::text is null or live_run is null) and ($4::timestamptz is null or started_at = $4::timestamptz)))";
+      const running = [ws, k.source, `${k.account}/${k.scope}`, ctx.startedAt ?? null, ...values.slice(4)];
+      // A pass released before it read anything took no part in the scope's work: its start marker is removed rather than
+      // left running.
+      if (e.status === null && e.drop) {
+        await tx.query(
+          `delete from src_meta.ingest_run where workspace_id = $1 and source = $2 and scope = $3 and status = 'running'
+             and (($5::text is not null and live_run = $5::text) or (($5::text is null or live_run is null) and ($4::timestamptz is null or started_at = $4::timestamptz)))`,
+          [ws, k.source, `${k.account}/${k.scope}`, ctx.startedAt ?? null, e.run ?? null],
+        );
+        continue;
+      }
       // A pass's finish retires its own start marker instead of leaving it behind as a running row.
-      if (e.status === null && ctx.startedAt !== undefined) {
+      if (e.status === null) {
         const retired = await tx.query(
           `update src_meta.ingest_run set finished_at = $5, rows = $6, error = $7, status = $8, total = $9, fetched = $10, finished = $11, detail = $12, next_at = $13, failure = $14
-           where workspace_id = $1 and source = $2 and scope = $3 and started_at = $4 and status = 'running'`,
-          values,
+           where workspace_id = $1 and source = $2 and scope = $3 and ${mine}`,
+          running,
         );
         if (retired.rowCount) continue;
       }
       await tx.query(
-        `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail, next_at, failure)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail, next_at, failure, live_run)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
         values,
       );
     } else if (e.kind === "purge") {
@@ -258,7 +337,8 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   const bad = (why: string, detail: Record<string, Json>) => disposition(tx, ws, subject, { outcome: "invalid_item", why, detail }, { kind: "source", key });
   // Records the module could not read as items: a payload-free record of each, in this page's transaction, so the cursor never moves past one unseen.
   for (const x of page.invalid ?? []) await bad(x.why.replace(/\u0000/g, ""), { ref: x.ref.replace(/\u0000/g, "") });
-  for (const raw of page.items) {
+  for (const [index, raw] of page.items.entries()) {
+    if (index > 0 && index % YIELD_ITEMS === 0) await yieldLoop();
     const parsed = Item.safeParse(raw);
     if (!parsed.success) {
       await bad("the item did not parse", { issues: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join(".")}: ${i.message}`) });
@@ -304,7 +384,8 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       // Derived from the row as stored, when it moved or is owed; a tombstone's explicit events lose their text too.
       // A recovery re-read of an unchanged row keys as a new row: its first announcement, or the one a silent read never made.
       const derived = table && stored && (up === "new" || up === "changed" || recovered) ? deriveEvent(table, stored, item.at, up) : undefined;
-      for (const ev of item.events ?? (derived ? [derived] : [])) {
+      for (const [eventIndex, ev] of (item.events ?? (derived ? [derived] : [])).entries()) {
+        if (eventIndex > 0 && eventIndex % YIELD_EVENTS === 0) await yieldLoop();
         const parsed = SourceEvent.parse(ev);
         const { text: _text, data: _data, ...scrubbed } = parsed;
         const e = item.tombstone && item.events ? scrubbed : parsed;

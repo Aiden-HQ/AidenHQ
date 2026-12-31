@@ -50,8 +50,10 @@ behind or has a gap.
   sync, a baseline or a recovery walk) for the rest of its 10-minute budget, and a wait ends it with the scope due when the
   wait ends. While a history walk is pending, live runs only when its own `everyMs` cadence is due, an earlier live sequence
   is unfinished, or a doorbell ring arrived: a walk's short retry does not re-run live, and a recovery walk's long wait still
-  wakes for live on its cadence. A kernel killed mid-pass leaves its claim to expire (2 minutes); the sweep then releases the
-  scope, and the next pass resumes from the committed cursors and state.
+  wakes for live on its cadence. Pages commit through one lane per workspace before their transaction opens, in chunks of 50
+  items that yield to the event loop, so a full sweep never parks the pool on the event head, and scheduler claims and kernel
+  reads keep going. A kernel killed mid-pass leaves its claim to expire (2 minutes); the sweep releases the scope, finishes the
+  interrupted pass's `ingest_run` row as failed, and the next pass resumes from the committed cursors and state.
 - **Coverage (C1).** A scope keeps three facts apart: activation (`live_since`, which a reconnect never moves), verified
   coverage (`covered_to`, where the last complete, read live page sequence began) and owed (`owed_from`, one merged range
   to now). Every gap widens the owed range from the last proven boundary: a disconnect or reconnect, a dead cursor (a fresh

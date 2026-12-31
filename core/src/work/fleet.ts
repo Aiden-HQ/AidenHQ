@@ -50,6 +50,11 @@ const Degraded = z.object({
   owner_action: OwnerAction.nullable().catch(null),
 });
 
+// A kernel event loop stall recorded on the heartbeat, or a watchdog kill of a silent kernel (`work/heartbeat.ts`), kept
+// for the two hours the hourly Steward needs to read it.
+const KernelStall = z.object({ at: z.date(), ms: z.coerce.number(), by: z.string().nullable(), killed: z.boolean() });
+const STALL_KEEP_MS = 2 * HOUR;
+
 // A connection whose worker never supplied a complete tool list, so its declared tools are held off as unread drift.
 const UnreadToolDrift = z.object({
   module: z.string(),
@@ -79,6 +84,7 @@ type FleetStatus = {
   paused_routines: List<z.infer<typeof Routine>>;
   held_routines: List<z.infer<typeof Held>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
+  kernel_stalls: List<z.infer<typeof KernelStall>>;
   unread_tool_drift: List<z.infer<typeof UnreadToolDrift>>;
   ungranted_connections: List<z.infer<typeof Ungranted>>;
   lost_connections: List<z.infer<typeof Lost>>;
@@ -250,6 +256,16 @@ export async function fleetStatus(
       [ws],
     ),
     ...(await sourceFleetLists(tx, ws, now)),
+    // A kernel stall or watchdog kill is an incident the fleet settles, never mistaken for a host sleep or a clean restart.
+    kernel_stalls: await list(
+      tx,
+      KernelStall,
+      `select (e->>'at')::timestamptz as at, coalesce((e->>'ms')::bigint, 0) as ms, left(e->>'by', 40) as by, coalesce((e->>'killed')::boolean, false) as killed
+       from core.kernel_heartbeat hb cross join lateral jsonb_array_elements(hb.events) e
+       where hb.workspace_id = $1 and e->>'kind' = 'stall' and (e->>'at')::timestamptz >= $2
+       order by (e->>'at')::timestamptz`,
+      [ws, before(STALL_KEEP_MS)],
+    ),
     degraded_modules: await list(
       tx,
       Degraded,
