@@ -6,7 +6,7 @@ tools: [ core.task_comment, core.task_close, core.task_search, core.task_get, ap
 
 # Knowledge daily pass
 
-Take this pass's `<until>` once, at the start, as a UTC ISO 8601 instant. Find the notes boundary: `core.task_search` for earlier done tasks titled `Librarian daily pass` (`closed: true`) and `core.task_get` the newest earlier pass by run end time (skip this run's task). Skip passes whose comment says the notes check did not run; from the newest pass that ran it, use the `<until>` in its `Window: notes <since> to <until>` comment, or its run end time when it has none; with no earlier pass that ran the notes check, use `now() - interval '1 day'`.
+Take this pass's `<until>` once, at the start, as a UTC ISO 8601 instant. Find the notes boundary: `core.task_search` for earlier done tasks titled `Librarian daily pass` (`closed: true`) and `core.task_get` the newest earlier pass by run end time (skip this run's task). Skip passes whose comment says the notes check did not run; from the newest pass that ran it, use the `<until>` in its `Window: notes <since> to <until>` comment, or its run end time when it has none; with no earlier pass that ran the notes check, use one day before this pass's pinned `<until>` (`<until> - 1 day` in UTC) as `<since>`.
 
 Every pass begins with these two `warehouse_query` checks, before any review, correction, decision or comment, when their tools are offered:
 
