@@ -15,11 +15,13 @@
 // ready once FAKE_CODEX_MCP_GATE exists), `mcp-early-ready` (ready before the thread response), `mcp-null-ready` (thread-wide
 // ready with no threadId), `mcp-null-than-exact` (thread-wide ready, then the exact thread's own gated ready), `mcp-failed`
 // (startup fails), `mcp-error` (a terminal error notification during startup), `mcp-exit` (the process exits while starting),
-// `mcp-hang` (starting forever). Every other mode reports immediate ready. Events are appended as `{ name, at }` to
+// `mcp-hang` (starting forever), `subagent` (a child thread's turn fails with a refused model override while the parent
+// turn completes), `subagent-error` (a child thread's terminal error while the parent turn ends interrupted with no error).
+// Every other mode reports immediate ready. Events are appended as `{ name, at }` to
 // FAKE_CODEX_EVENTS when set.
 // `missing` and `missing-provider` never complete the turn. The turn ends by itself after FAKE_CODEX_HOLD_MS. Every steer's
-// params are appended to FAKE_CODEX_LOG.
-import { appendFileSync, existsSync } from "node:fs";
+// params are appended to FAKE_CODEX_LOG, and argv to FAKE_CODEX_ARGV.
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const mode = process.env.FAKE_CODEX_MODE ?? "steer";
@@ -27,7 +29,9 @@ const want = Number(process.env.FAKE_CODEX_STEERS ?? 1);
 const hold = Number(process.env.FAKE_CODEX_HOLD_MS ?? 1500);
 const log = process.env.FAKE_CODEX_LOG ?? "";
 const eventsLog = process.env.FAKE_CODEX_EVENTS ?? "";
+const argvLog = process.env.FAKE_CODEX_ARGV ?? "";
 const mcpGate = process.env.FAKE_CODEX_MCP_GATE ?? "";
+if (argvLog) writeFileSync(argvLog, JSON.stringify(process.argv.slice(2)));
 const send = (o: unknown) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const event = (name: string) => {
   if (eventsLog) appendFileSync(eventsLog, `${JSON.stringify({ name, at: Date.now() })}\n`);
@@ -118,6 +122,28 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       send({ id: m.id, result: { turn: { id: "turn-1" } } });
       send({ method: "turn/started", params: { turn: { id: "turn-1" } } });
+      if (mode === "subagent" || mode === "subagent-error") {
+        // A spawned child thread's notifications arrive on the same connection; the parent turn is the one the run owns.
+        const child = "thr-child";
+        const error = { message: '{"error":{"code":400,"type":"model_not_allowed","message":"this session may not call ~openai/gpt-terra-latest"}}', codexErrorInfo: "badRequest" };
+        send({ method: "turn/started", params: { threadId: child, turn: { id: "child-turn", status: "inProgress" } } });
+        send({ method: "item/started", params: { threadId: child, turnId: "child-turn", item: { id: "child-cmd", type: "commandExecution", command: "child command", status: "inProgress" } } });
+        send({ method: "item/completed", params: { threadId: child, turnId: "child-turn", item: { id: "child-cmd", type: "commandExecution", command: "child command", status: "completed" } } });
+        send({ method: "item/completed", params: { threadId: child, turnId: "child-turn", item: { type: "agentMessage", text: "child said" } } });
+        send({ method: "item/agentMessage/delta", params: { threadId: child, turnId: "child-turn", itemId: "child-msg", delta: "child delta" } });
+        send({ method: "error", params: { threadId: child, turnId: "child-turn", error, willRetry: false } });
+        if (mode === "subagent-error") {
+          // The parent ends interrupted with no error: the child's terminal error must not turn it into a failure.
+          setTimeout(() => {
+            over = true;
+            send({ method: "turn/completed", params: { threadId: "thr-1", turn: { id: "turn-1", status: "interrupted", error: null } } });
+          }, hold);
+          break;
+        }
+        send({ method: "turn/completed", params: { threadId: child, turn: { id: "child-turn", status: "failed", error } } });
+        setTimeout(finish, hold);
+        break;
+      }
       if (mode === "missing") {
         // A tool the thread's catalog lacks, as the pinned registry answers it: a function-call output to the model, not an error,
         // and only on the raw item stream. Codex 0.166.0 serializes the output's body directly, as a string.

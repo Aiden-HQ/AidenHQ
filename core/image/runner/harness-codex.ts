@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { ProgressFact, SessionSpec } from "../../launcher/protocol.ts";
@@ -21,8 +21,24 @@ export const CODEX_MODEL_CATALOG = "/opt/aidenhq/codex-model-catalog.json";
 // (`spec.toolless`), with the catalog that says no model has a shell or a patch tool (`toollessCatalog`). A call of one is then
 // Codex's own `unsupported call`, whatever a model writes, and the gateway refuses a request that lists one.
 const OWN_TOOLS = ["shell_tool", "unified_exec", "view_image", "multi_agent", "goals", "sleep_tool"];
-const Catalog = z.looseObject({ models: z.array(z.looseObject({})) });
-export const toollessCatalog = (raw: string): string => JSON.stringify({ models: Catalog.parse(JSON.parse(raw)).models.map((m) => ({ ...m, shell_type: "disabled", apply_patch_tool_type: null })) });
+const Catalog = z.looseObject({ models: z.array(z.looseObject({ slug: z.string(), visibility: z.string().optional() })) });
+type CatalogModel = ReturnType<typeof Catalog.parse>["models"][number];
+const noTools = (models: CatalogModel[]) => models.map((m) => ({ ...m, shell_type: "disabled", apply_patch_tool_type: null }));
+export const toollessCatalog = (raw: string): string => JSON.stringify({ models: noTools(Catalog.parse(JSON.parse(raw)).models) });
+
+// Codex offers every listed catalog entry as a spawn_agent model override, and the gateway refuses any model outside
+// `spec.models`: cut the shipped catalog to the session's allowed models (hidden, offering no override, when none is in it).
+export const sessionCatalog = (raw: string, models: readonly string[], toolless = false): string => {
+  const all = Catalog.parse(JSON.parse(raw)).models;
+  const allowed = new Set(models);
+  const kept = all.filter((m) => allowed.has(m.slug));
+  const entries = kept.length ? kept : all.map((m) => ({ ...m, visibility: "hide" }));
+  return JSON.stringify({ models: toolless ? noTools(entries) : entries });
+};
+
+/** The shipped catalog: the checkout's copy beside the runner when present (repository tests read the file under test), else the image's installed copy. */
+export const shippedCatalog = (repo = join(import.meta.dirname, "..", "codex-model-catalog.json"), installed = CODEX_MODEL_CATALOG): string =>
+  readFileSync(existsSync(repo) ? repo : installed, "utf8");
 
 export function codexArgv(spec: SessionSpec, catalog = CODEX_MODEL_CATALOG): string[] {
   const p = "model_providers.aidenhq";
@@ -200,6 +216,7 @@ export const codex: Harness = {
     let steps = 0;
     let seq = 0;
     let turnId = "";
+    let ownThread = o.resume ?? "";
     const step = o.step ?? o.progress;
     const facts = codexFacts();
     const timed = commandTimes();
@@ -288,8 +305,12 @@ export const codex: Harness = {
       calls.clear();
       if (mcpWait) settleMcp(why);
     };
-    let catalog: string | undefined;
-    if (spec.toolless) writeFileSync((catalog = join(o.stateDir, "toolless-models.json")), toollessCatalog(readFileSync(CODEX_MODEL_CATALOG, "utf8")));
+    const shipped = shippedCatalog();
+    const catalog = join(o.stateDir, "models.json");
+    const tmp = `${catalog}.tmp`;
+    rmSync(tmp, { force: true });
+    writeFileSync(tmp, sessionCatalog(shipped, spec.models, Boolean(spec.toolless)), { flag: "wx" });
+    renameSync(tmp, catalog);
     const proc = startProcess(codexArgv(spec, catalog), {
       ...o,
       cwd: o.workdir,
@@ -305,7 +326,11 @@ export const codex: Harness = {
           recordMcp(m.params ?? {});
           return;
         }
-        const refused = missingTool(m);
+        // Codex delivers subagent threads' notifications on the same connection: their finished commands, edits, searches
+        // and running-call output still count as progress, but only the run's own thread drives its turn and message.
+        const tid = m.params?.threadId;
+        const child = m.id === undefined && ownThread !== "" && typeof tid === "string" && tid !== ownThread;
+        const refused = child ? undefined : missingTool(m);
         if (!missing && refused !== undefined) {
           missing = refused;
           forgetSession(o.stateDir);
@@ -315,7 +340,8 @@ export const codex: Harness = {
         }
         if (m.method === "item/started" && WORK_ITEMS.has(m.params?.item?.type ?? "")) steps++;
         timed.read(m);
-        report(o, facts.read(m));
+        if (!child || m.params?.item?.type !== "agentMessage") report(o, facts.read(m));
+        if (child) return;
         if (m.id !== undefined && m.method) {
           proc.child.stdin?.write(`${JSON.stringify({ id: m.id, error: { code: -32601, message: "not supported" } })}\n`);
         } else if (m.id !== undefined) {
@@ -371,6 +397,7 @@ export const codex: Harness = {
       // The registry's miss arrives only as a raw Response item, which 0.166.0 emits only when `thread/start` opts in (`thread/resume` has no such field, so its miss is the provider error below).
       const started = await call(o.resume ? "thread/resume" : "thread/start", o.resume ? { ...base, threadId: o.resume, excludeTurns: true } : { ...base, experimentalRawEvents: true });
       const id = threadId(started);
+      ownThread = id;
       // Codex starts the thread's MCP servers asynchronously: a turn started first would see no kernel tools.
       mcpWaiting = true;
       await waitMcpReady(id);

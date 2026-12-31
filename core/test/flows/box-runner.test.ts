@@ -13,7 +13,7 @@ import { AgentSessionSpec, KERNEL_ANSWER, KERNEL_WAIT_MS, type ProgressFact, Ses
 import { ListenerUnreachable, listenerReachable, mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
 import { BundleUnavailable } from "../../image/runner/clone.ts";
 import { kernelInbox, kernelStream } from "../../image/runner/kernel.ts";
-import { CODEX_MODEL_CATALOG, codex, codexArgv, toollessCatalog } from "../../image/runner/harness-codex.ts";
+import { CODEX_MODEL_CATALOG, codex, codexArgv, sessionCatalog, shippedCatalog, toollessCatalog } from "../../image/runner/harness-codex.ts";
 import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
 import { loadSession, MCP_ASK_MS, saveSession, type Harness, type HarnessOpts, type HarnessResult, type Inbox } from "../../image/runner/harness.ts";
 import { until } from "../until.ts";
@@ -91,6 +91,29 @@ test("the codex catalog names the OpenRouter default alias and its argv points a
     const model = catalog.models.find((m) => m.slug === pick.model);
     expect(model?.supported_reasoning_levels.map((l) => l.effort), `${pick.model} offers ${pick.effort}`).toContain(pick.effort);
   }
+});
+
+test("a session catalog offers only the allowed models, hiding them when none ships, and keeps toolless tools off", () => {
+  const shipped = readFileSync(join(import.meta.dirname, "../../image/codex-model-catalog.json"), "utf8");
+  const models = (raw: string) => z.object({ models: z.array(z.looseObject({ slug: z.string(), shell_type: z.string(), apply_patch_tool_type: z.string().nullable(), visibility: z.string() })) }).parse(JSON.parse(raw)).models;
+  const allowed = ["~z-ai/glm-flash-latest", "~openai/gpt-terra-latest"];
+  expect(models(sessionCatalog(shipped, allowed)).map((m) => m.slug).sort()).toEqual(allowed.sort());
+  expect(models(sessionCatalog(shipped, ["~deepseek/deepseek-flash-latest"], true))).toEqual(
+    models(shipped).filter((m) => m.slug === "~deepseek/deepseek-flash-latest").map((m) => ({ ...m, shell_type: "disabled", apply_patch_tool_type: null })),
+  );
+  // A model the shipped catalog does not name offers no picker-visible override (Codex refuses an empty catalog).
+  const none = models(sessionCatalog(shipped, ["gpt-6-luna"]));
+  expect(none.length).toBeGreaterThan(0);
+  expect(none.every((m) => m.visibility === "hide")).toBe(true);
+});
+
+test("the runner reads the checkout's catalog rather than an older installed copy", () => {
+  const repo = join(tmp, "checkout-catalog.json");
+  const installed = join(tmp, "installed-catalog.json");
+  writeFileSync(repo, "checkout");
+  writeFileSync(installed, "installed");
+  expect(shippedCatalog(repo, installed)).toBe("checkout");
+  expect(shippedCatalog(join(tmp, "absent-catalog.json"), installed)).toBe("installed");
 });
 
 // A repo the stand-in kernel serves as the listener does: its HEAD and default branch.
@@ -711,22 +734,24 @@ function scripted(batches: ({ id: string; text: string }[] | Error)[]) {
   return { inbox, acked, polls };
 }
 
-async function turn(env: Record<string, string>, inbox: Inbox, resume: string | null = null, opts: { deadlineMs?: number; gate?: (eventsFile: string) => Promise<void> } = {}) {
+async function turn(env: Record<string, string>, inbox: Inbox, resume: string | null = null, opts: { deadlineMs?: number; gate?: (eventsFile: string) => Promise<void>; spec?: Partial<AgentSessionSpec>; before?: (state: string) => void } = {}) {
   const state = mkdtempSync(join(tmp, "home-"));
   const work = mkdtempSync(join(tmp, "work-"));
   const log = join(tmp, `steers-${Math.random().toString(36).slice(2)}.jsonl`);
   const eventsFile = join(tmp, `events-${Math.random().toString(36).slice(2)}.jsonl`);
+  const argvFile = join(tmp, `argv-${Math.random().toString(36).slice(2)}.json`);
   writeFileSync(log, "");
   writeFileSync(eventsFile, "");
-  const saved = { path: process.env.PATH, ...Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]])), FAKE_CODEX_LOG: process.env.FAKE_CODEX_LOG, FAKE_CODEX_EVENTS: process.env.FAKE_CODEX_EVENTS };
+  const saved = { path: process.env.PATH, ...Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]])), FAKE_CODEX_LOG: process.env.FAKE_CODEX_LOG, FAKE_CODEX_EVENTS: process.env.FAKE_CODEX_EVENTS, FAKE_CODEX_ARGV: process.env.FAKE_CODEX_ARGV };
   process.env.PATH = `${fakeBin}:${saved.path}`;
-  Object.assign(process.env, env, { FAKE_CODEX_LOG: log, FAKE_CODEX_EVENTS: eventsFile });
+  Object.assign(process.env, env, { FAKE_CODEX_LOG: log, FAKE_CODEX_EVENTS: eventsFile, FAKE_CODEX_ARGV: argvFile });
   const steps: string[] = [];
   const facts: ProgressFact[] = [];
   const said: string[] = [];
   const deltas: string[] = [];
   try {
-    const running = codex.run(agentSpec({ kernelUrl: "http://127.0.0.1:1" }), {
+    opts.before?.(state);
+    const running = codex.run(agentSpec({ kernelUrl: "http://127.0.0.1:1", ...opts.spec }), {
       workdir: work, stateDir: state, resume, prompt: "go", deadline: new Date(Date.now() + (opts.deadlineMs ?? 30_000)), token: "tok", abort: new AbortController().signal,
       progress: (l) => said.push(l), step: (t) => steps.push(t), fact: (f) => void (f.step ? steps.push(f.line) : facts.push(f)), log() {}, inbox, delta: (t) => deltas.push(t),
     });
@@ -734,7 +759,8 @@ async function turn(env: Record<string, string>, inbox: Inbox, resume: string | 
     const result = await running;
     const steers = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
     const events = readFileSync(eventsFile, "utf8").split("\n").filter(Boolean).map((l) => z.object({ name: z.string(), at: z.number() }).parse(JSON.parse(l)));
-    return { result, steps, facts, said, steers, deltas, state, events };
+    const argv = z.array(z.string()).parse(JSON.parse(readFileSync(argvFile, "utf8")));
+    return { result, steps, facts, said, steers, deltas, state, events, argv };
   } finally {
     process.env.PATH = saved.path;
     for (const k of Object.keys(env)) {
@@ -743,6 +769,7 @@ async function turn(env: Record<string, string>, inbox: Inbox, resume: string | 
     }
     if (saved.FAKE_CODEX_LOG === undefined) delete process.env.FAKE_CODEX_LOG;
     if (saved.FAKE_CODEX_EVENTS === undefined) delete process.env.FAKE_CODEX_EVENTS;
+    if (saved.FAKE_CODEX_ARGV === undefined) delete process.env.FAKE_CODEX_ARGV;
   }
 }
 
@@ -763,6 +790,53 @@ test("a comment that arrives mid-turn is steered into it and acknowledged once i
   // Its output came within its first minute: a quick command's output is no sign of life beyond its end.
   expect(r.facts.filter((f) => f.busy)).toEqual([]);
   expect(r.said.join("\n")).not.toContain("Running");
+});
+
+function runCatalog(argv: string[]) {
+  const flag = argv.find((a) => a.startsWith("model_catalog_json=")) ?? "";
+  const path = z.string().parse(JSON.parse(flag.slice("model_catalog_json=".length)));
+  return z.object({ models: z.array(z.looseObject({ slug: z.string(), shell_type: z.string(), apply_patch_tool_type: z.string().nullable() })) }).parse(JSON.parse(readFileSync(path, "utf8"))).models;
+}
+
+test("a Codex run's catalog lists only the models its session may call", async () => {
+  const r = await turn({ FAKE_CODEX_MODE: "steer", FAKE_CODEX_STEERS: "0", FAKE_CODEX_HOLD_MS: "50" }, scripted([]).inbox, null, {
+    spec: { model: "~z-ai/glm-flash-latest", models: ["~z-ai/glm-flash-latest"] },
+  });
+  expect(r.result).toMatchObject({ exit: "done", session: "thr-1" });
+  expect(runCatalog(r.argv).map((m) => m.slug)).toEqual(["~z-ai/glm-flash-latest"]);
+});
+
+test("a toolless Codex run's catalog is cut to its allowed models with shells and patches off", async () => {
+  const r = await turn({ FAKE_CODEX_MODE: "steer", FAKE_CODEX_STEERS: "0", FAKE_CODEX_HOLD_MS: "50" }, scripted([]).inbox, null, {
+    spec: { toolless: true, model: "~deepseek/deepseek-flash-latest", models: ["~deepseek/deepseek-flash-latest"] },
+  });
+  expect(r.result).toMatchObject({ exit: "done", session: "thr-1" });
+  expect(runCatalog(r.argv)).toEqual([expect.objectContaining({ slug: "~deepseek/deepseek-flash-latest", shell_type: "disabled", apply_patch_tool_type: null })]);
+});
+
+test("a planted models.json link is replaced, not followed, when the session catalog is written", async () => {
+  const victim = join(tmp, `victim-${Math.random().toString(36).slice(2)}.txt`);
+  writeFileSync(victim, "keep\n");
+  const r = await turn({ FAKE_CODEX_MODE: "steer", FAKE_CODEX_STEERS: "0", FAKE_CODEX_HOLD_MS: "50" }, scripted([]).inbox, null, {
+    spec: { model: "~z-ai/glm-flash-latest", models: ["~z-ai/glm-flash-latest"] },
+    before: (state) => symlinkSync(victim, join(state, "models.json")),
+  });
+  expect(r.result).toMatchObject({ exit: "done", session: "thr-1" });
+  expect(readFileSync(victim, "utf8")).toBe("keep\n");
+  expect(lstatSync(join(r.state, "models.json")).isSymbolicLink()).toBe(false);
+});
+
+test("a subagent thread's completion, error and messages do not end or drive the parent turn, while its work counts as progress", async () => {
+  const r = await turn({ FAKE_CODEX_MODE: "subagent", FAKE_CODEX_HOLD_MS: "50" }, scripted([]).inbox);
+  expect(r.result).toMatchObject({ exit: "done", final: "all done", session: "thr-1", steps: 1 });
+  expect(r.deltas.join("")).toBe("all done");
+  expect(r.steps).toContain("Running child command");
+  expect(r.steps.join("\n")).not.toContain("child said");
+});
+
+test("a subagent thread's terminal error does not turn the parent's interrupted turn into a failure", async () => {
+  const r = await turn({ FAKE_CODEX_MODE: "subagent-error", FAKE_CODEX_HOLD_MS: "50" }, scripted([]).inbox);
+  expect(r.result).toMatchObject({ exit: "failed", final: "the turn ended interrupted", session: "thr-1", interrupted: true });
 });
 
 test("several comments at once go in as one steer and each is acknowledged", async () => {
