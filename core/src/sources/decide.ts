@@ -221,8 +221,8 @@ export type ScopeEffect =
   | { kind: "event"; event: "source.resync_needed" | "source.resynced"; body: Record<string, Json> }
   // `failure`: why a pass failed, as decided here (product telemetry counts it; the error text stays local).
   // `run`: the pass whose start marker this effect finishes; `drop`: the pass was released before reading anything, so its
-  // start marker is removed instead of finished.
-  | { kind: "ingest_run"; status: "gap" | "retired" | null; detail?: string; error?: string; failure?: IngestFailure; finished?: boolean; drop?: true; run?: string }
+  // start marker is removed instead of finished; `keepRunning`: a nonterminal failure is recorded without finishing it.
+  | { kind: "ingest_run"; status: "gap" | "retired" | null; detail?: string; error?: string; failure?: IngestFailure; finished?: boolean; drop?: true; keepRunning?: true; run?: string }
   | { kind: "purge" }
   // Resolves the scope's open `window_expired` rows inside `from`..`to` that overlap none of `except` (what the walk could not serve).
   | { kind: "resolve_window"; from: string; to: string; except: { from: string; to: string }[] };
@@ -453,12 +453,12 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine || s.state !== "history" || !s.resync) return { refused: "superseded" };
       const fails = (s.resync.fails ?? 0) + 1;
       const retryAt = new Date(now.getTime() + backoff(fails, s.everyMs, e.retryAfterMs)).toISOString();
-      return { state: { ...s, resync: { ...s.resync, fails, retryAt }, lastError: e.error.slice(0, 500) }, effects: [{ kind: "ingest_run", status: null, error: `history walk: ${e.error.slice(0, 480)}`, failure: "walk" }] };
+      return { state: { ...s, resync: { ...s.resync, fails, retryAt }, lastError: e.error.slice(0, 500) }, effects: [{ kind: "ingest_run", status: null, error: `history walk: ${e.error.slice(0, 480)}`, failure: "walk", keepRunning: true }] };
     }
     case "failed": {
       if (!mine || !running(s)) return { refused: "superseded" };
       const fails = e.rateLimited ? s.fails : s.fails + 1;
-      const effects: ScopeEffect[] = [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500), failure: e.rateLimited ? "rate_limited" : e.overran ? "overran" : "error" }];
+      const effects: ScopeEffect[] = [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500), failure: e.rateLimited ? "rate_limited" : e.overran ? "overran" : "error", run: e.run }];
       // A transient failure (a timeout, a 5xx, a rate limit) never starts or deepens an authorization backoff: a scope already
       // waiting for the owner keeps that state and its next try, and one that is healthy backs off as it always has.
       const retry = new Date(now.getTime() + (e.rateLimited ? Math.max(e.retryAfterMs ?? 0, RATE_LIMIT_MIN_MS) : backoff(fails, s.everyMs, e.retryAfterMs)));
@@ -484,7 +484,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const state = wait > 0 && s.state !== "starting" ? (s.history !== null ? "history" : "needs_authorization") : s.state;
       return {
         state: { ...s, state, liveRun: null, fails: s.fails + 1, lastError: message, auth: { ...e.need, message, fails, walk: e.walk }, nextAt: new Date(now.getTime() + (wait || s.everyMs)) },
-        effects: [{ kind: "ingest_run", status: null, error: message, failure: "auth" }],
+        effects: [{ kind: "ingest_run", status: null, error: message, failure: "auth", run: e.run }],
       };
     }
     case "resume": {
@@ -560,7 +560,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const nextAt = next ? new Date(Math.max(next.getTime(), held, e.delayMs ? now.getTime() + e.delayMs : 0)) : next;
       const resync = until !== undefined && s.resync !== null ? { ...s.resync, retryAt: until.toISOString() } : s.resync;
       const historyRetryAt = until !== undefined && s.resync === null ? until : s.historyRetryAt;
-      return { state: { ...s, resync, historyRetryAt, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, ...(e.detail === undefined ? {} : { detail: e.detail }), finished: !e.unfinished }] };
+      return { state: { ...s, resync, historyRetryAt, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, ...(e.detail === undefined ? {} : { detail: e.detail }), finished: !e.unfinished, run: e.run }] };
     }
     case "released": {
       if (!mine) return { refused: "superseded" };

@@ -199,23 +199,25 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
     } else if (e.kind === "ingest_run") {
       const startedAt = ctx.startedAt ?? ctx.now;
       const values = [ws, k.source, `${k.account}/${k.scope}`, startedAt, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null, ctx.nextAt ?? null, e.failure ?? null, e.run ?? null];
-      // $4 is the pass's start instant and $15 its run. A start marker written by a pass carries its run and matches exactly;
-      // one written before the run column (or seeded without it) matches by the start instant, or by the scope when the
-      // release cannot name one (the sweep's, after a claim expired).
-      const mine = "status = 'running' and (($15::text is not null and live_run = $15::text) or (($15::text is null or live_run is null) and ($4::timestamptz is null or started_at = $4::timestamptz)))";
+      // $4 is the pass's start instant and $15 its run. A finish or release names at least one: its run matches the marker
+      // a pass wrote, and a marker before the run column (or seeded without it) matches by its start instant, or by the
+      // scope when a known run has no start instant. With neither identity, no running marker belongs to the effect.
+      const ownsRunning = (run: string, started: string) =>
+        `status = 'running' and ((${run}::text is not null and (live_run = ${run}::text or (live_run is null and (${started}::timestamptz is null or started_at = ${started}::timestamptz)))) or (${run}::text is null and ${started}::timestamptz is not null and started_at = ${started}::timestamptz))`;
+      const mine = ownsRunning("$15", "$4");
       const running = [ws, k.source, `${k.account}/${k.scope}`, ctx.startedAt ?? null, ...values.slice(4)];
       // A pass released before it read anything took no part in the scope's work: its start marker is removed rather than
       // left running.
       if (e.status === null && e.drop) {
         await tx.query(
           `delete from src_meta.ingest_run where workspace_id = $1 and source = $2 and scope = $3 and status = 'running'
-             and (($5::text is not null and live_run = $5::text) or (($5::text is null or live_run is null) and ($4::timestamptz is null or started_at = $4::timestamptz)))`,
+             and ${ownsRunning("$5", "$4")}`,
           [ws, k.source, `${k.account}/${k.scope}`, ctx.startedAt ?? null, e.run ?? null],
         );
         continue;
       }
       // A pass's finish retires its own start marker instead of leaving it behind as a running row.
-      if (e.status === null) {
+      if (e.status === null && !e.keepRunning) {
         const retired = await tx.query(
           `update src_meta.ingest_run set finished_at = $5, rows = $6, error = $7, status = $8, total = $9, fetched = $10, finished = $11, detail = $12, next_at = $13, failure = $14
            where workspace_id = $1 and source = $2 and scope = $3 and ${mine}`,
@@ -223,6 +225,7 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
         );
         if (retired.rowCount) continue;
       }
+      // A nonterminal failure, or a finish whose start marker was missing, is its own row with its error and failure.
       await tx.query(
         `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail, next_at, failure, live_run)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
