@@ -5,7 +5,7 @@ import type { Store } from "../../store/index.ts";
 import { alertOnly, annotateClosedTasks, assign, checkOwnerCall, comment, fleetWork, ownerGate, questionRoute, reopen, startsWork, subjectOf, unblock, type AttemptCtx } from "../../work/index.ts";
 import { ownerHolder, resolveHolder } from "../assignee.ts";
 import { fence } from "../fence.ts";
-import { error, formMarker, ok, infoByNumber, type Handlers } from "../core-kit.ts";
+import { error, formMarker, maskedError, ok, infoByNumber, type Handlers } from "../core-kit.ts";
 import { scheduled } from "../scheduled.ts";
 
 // The core's own task tools: filing, commenting on, moving, asking on, closing and waiting on a task, and reporting on its
@@ -62,7 +62,7 @@ export const TASK_HANDLERS = {
       const route = gate.productOnly
         ? "hand a published advisory upstream: file it with `github_product_issue` or comment on an open tracker issue with `github_issue_comment`; report an unpatched vulnerability in the product's own code, or a non-public or exploit-sensitive detail, privately to the owner (SECURITY.md). Without either GitHub tool, leave `assignee` out so one task goes to the owner's board to hand it upstream. If the work also changes another repository, file that part as its own task without naming these repositories."
         : "leave `assignee` out, so one task goes to the owner's board for the finding. If the work also changes another repository, file that part as its own task without naming these repositories.";
-      return error("security_prs_off", `${gate.words}. Nothing was filed: ${route}`);
+      return maskedError("security_prs_off", `${gate.words}. Nothing was filed: ${route}`);
     }
     const alert = alertOnly(p.owner, "send it with notify (`kind: alert`); task_create files work, not an alert");
     if (alert) return error(alert.code, alert.why);
