@@ -15,8 +15,9 @@ export const subjectKey = (p: Pick<Principal, "subject">): string => `${p.subjec
  * policy, the capability, the resource and the call's effect key, so a replay records the same one): its tier is the
  * policy's cell, its recipients the asker alone for a `requester_only` capability. A capability's failure, or a result
  * outside its schema, reaches the run only as the capability's code and the kernel's own words, never the vendor's. A call
- * that is no capability (a kernel tool's own text, the bound reply's receipt) passes as it is when it succeeds; its failure,
- * which may be a vendor's, reaches the run only as a failure.
+ * that is no capability (a kernel tool's own text, the bound reply's receipt) passes as it is when it succeeds; its failure
+ * reaches the run as a kernel capability's uniform failure when the tool declares one, as the kernel's typed refusal when
+ * the kernel wrote it, and only as the generic failure otherwise.
  */
 /** What a run reads of a released answer: the answer and, when it was released, the `rel:` ref a gated reply cites as its evidence. */
 export const evidenced = (r: { result: unknown; release: Release | null }): unknown => (r.release ? { result: r.result, evidence: `rel:${r.release.id}` } : r.result);
@@ -27,10 +28,13 @@ export async function releaseResult(
   tx: Tx,
   ws: WorkspaceId,
   o: { policy: RequestPolicy; attempt: string | null; capability: { name: string; version: number } | null; effect: string },
-  outcome: { ok: true; result: unknown } | { ok: false; error: string },
+  outcome: { ok: true; result: unknown } | { ok: false; kernel?: { code: string; why: string } },
 ): Promise<Released> {
   const cap = o.capability;
-  if (cap === null) return outcome.ok ? { ok: true, result: outcome.result, release: null } : { ok: false, code: "failed", why: "the call did not complete" };
+  if (cap === null) {
+    if (outcome.ok) return { ok: true, result: outcome.result, release: null };
+    return outcome.kernel ? { ok: false, ...outcome.kernel } : { ok: false, code: "failed", why: "the call did not complete" };
+  }
   const refused = (why: string): Released => ({ ok: false, code: "outside_bounds", why });
   const dot = cap.name.indexOf(".");
   const { rows } = await tx.query("select outside from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, cap.name.slice(0, dot), cap.name.slice(dot + 1)]);

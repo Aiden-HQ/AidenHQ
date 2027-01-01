@@ -56,8 +56,13 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
   const out = await invoke(tool, { e, a, store, ws, name, tool, granted: t.granted === true, settler: t.settler === true, read: (fn) => a.step(name, () => store.tx(fn)) }, raw);
   if (!isBound(step.policy)) return out;
   const policy = step.policy;
-  // A kernel tool's answer is the host's own text: what the release gives back is what the run reads.
-  const r = await store.tx((tx) => releaseResult(tx, ws, { policy, attempt: a.attempt, capability: null, effect: `${a.item}:${name}` }, out.error ? { ok: false, error: out.text } : { ok: true, result: out.text }));
+  // A kernel capability's failure keeps the uniform capability response; another kernel tool's own refusal keeps its code
+  // and why; one relaying an upstream's has none and stays generic.
+  const capability = t.outside ? { name: `core.${tool}`, version: t.outside.version } : null;
+  const outcome = out.error
+    ? { ok: false as const, ...(!capability && out.code !== undefined && out.why !== undefined ? { kernel: { code: out.code, why: out.why } } : {}) }
+    : { ok: true as const, result: out.text };
+  const r = await store.tx((tx) => releaseResult(tx, ws, { policy, attempt: a.attempt, capability: out.error ? capability : null, effect: `${a.item}:${name}` }, outcome));
   return r.ok ? { ...out, text: z.string().parse(r.result) } : error(r.code, r.why);
 }
 

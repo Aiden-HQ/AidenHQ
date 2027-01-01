@@ -412,7 +412,7 @@ export function createToolHost(d: Deps): ToolHost {
     if (out.kind === "refused") return out.code === "outside_bounds" || out.code === "capability_refused" ? out : refuse("capability_refused", `${facts.outside.capability.name} refused the call`);
     if (out.kind !== "ok" && out.kind !== "failed") return out;
     const effect = c.effect ?? `read:${ref.attempt}:${c.connection}.${c.tool}:${createHash("sha256").update(canonicalJson(c.args ?? null)).digest("hex")}`;
-    const r = await d.store.tx((tx) => releaseResult(tx, d.ws, { policy: facts.policy, attempt: ref.attempt, capability: facts.outside.capability, effect }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
+    const r = await d.store.tx((tx) => releaseResult(tx, d.ws, { policy: facts.policy, attempt: ref.attempt, capability: facts.outside.capability, effect }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false }));
     return r.ok ? { kind: "ok", result: evidenced(r), ...(out.kind === "ok" && out.account !== undefined ? { account: out.account } : {}) } : refuse(r.code, r.why);
   };
   // The transport call, then the module's `hook:result`, then the cap.

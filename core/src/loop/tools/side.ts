@@ -3,7 +3,7 @@ import { ModelError, type Role, type TurnRequest } from "../../models/index.ts";
 import { TASK_USD } from "../../policy/index.ts";
 import { cap, fence } from "../fence.ts";
 import { billedTurn } from "../billing.ts";
-import { error, ok, refOf, type Handlers, type ToolEnv } from "../core-kit.ts";
+import { error, ok, refOf, maskedError, type Handlers, type ToolEnv } from "../core-kit.ts";
 import { ADVISOR_BRIEF_MIN, ADVISOR_CALLS } from "../../tool-rows/index.ts";
 
 // Paid side calls: the advisor, fan-out, and the one call they, the chat's promise check and the web search make.
@@ -23,7 +23,7 @@ export const SIDE_HANDLERS = {
     // Answers this run already got; a failed call gives its slot back.
     if (e.counters.advice >= ADVISOR_CALLS) return error("advisor_limit", `${ADVISOR_CALLS} advisor calls a run are used: decide yourself`);
     const r = await sideCall(e, `${name}:advice`, "advisor", e.prompts.advisor.text, `${q}${c ? `\n\n${fence(c, "context")}` : ""}`);
-    if ("failed" in r) return error("advisor_failed", r.failed);
+    if ("failed" in r) return maskedError("advisor_failed", r.failed);
     e.counters.advice++;
     return ok(`${cap(r.text, ADVICE_MAX_CHARS)}\n\n(advisor calls left this run: ${ADVISOR_CALLS - e.counters.advice})`);
   },
