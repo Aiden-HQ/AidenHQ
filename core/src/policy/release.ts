@@ -16,7 +16,8 @@ export const subjectKey = (p: Pick<Principal, "subject">): string => `${p.subjec
  * policy's cell, its recipients the asker alone for a `requester_only` capability. A capability's failure, or a result
  * outside its schema, reaches the run only as the capability's code and the kernel's own words, never the vendor's. A call
  * that is no capability (a kernel tool's own text, the bound reply's receipt) passes as it is when it succeeds; its failure
- * reaches the run as the kernel's typed refusal when the kernel wrote it, and only as the generic failure otherwise.
+ * reaches the run as a kernel capability's uniform failure when the tool declares one, as the kernel's typed refusal when
+ * the kernel wrote it, and only as the generic failure otherwise.
  */
 /** What a run reads of a released answer: the answer and, when it was released, the `rel:` ref a gated reply cites as its evidence. */
 export const evidenced = (r: { result: unknown; release: Release | null }): unknown => (r.release ? { result: r.result, evidence: `rel:${r.release.id}` } : r.result);
@@ -27,7 +28,7 @@ export async function releaseResult(
   tx: Tx,
   ws: WorkspaceId,
   o: { policy: RequestPolicy; attempt: string | null; capability: { name: string; version: number } | null; effect: string },
-  outcome: { ok: true; result: unknown } | { ok: false; error: string; kernel?: { code: string; why: string } },
+  outcome: { ok: true; result: unknown } | { ok: false; kernel?: { code: string; why: string } },
 ): Promise<Released> {
   const cap = o.capability;
   if (cap === null) {

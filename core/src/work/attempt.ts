@@ -604,7 +604,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       );
     if (!ran) return out;
     const capability = ran.capability_version ? { name: `${ran.connection}.${ran.tool}`, version: ran.capability_version } : null;
-    const r = await tx((w) => releaseResult(w.tx, w.ws, { policy, attempt: ref.attempt, capability, effect: ran.effect_key }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false, error: out.error }));
+    const r = await tx((w) => releaseResult(w.tx, w.ws, { policy, attempt: ref.attempt, capability, effect: ran.effect_key }, out.kind === "ok" ? { ok: true, result: out.result } : { ok: false }));
     return r.ok ? { kind: "ok", result: evidenced(r) } : { kind: "refused", code: r.code, why: r.why };
   };
   const tool: ToolStep = async (name, call) => released(name, call, await legs(name, call));

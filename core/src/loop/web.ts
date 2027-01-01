@@ -104,7 +104,7 @@ export async function runWeb(e: ToolEnv, name: string, tool: string, raw: unknow
   if ("refused" in after) return after.refused;
   const policy = after.policy;
   if (!isBound(policy)) return out;
-  const r = await e.store.tx((tx) => releaseResult(tx, e.a.ws, { policy, attempt: e.a.attempt, capability: { name: `${WEB}.${tool}`, version: 1 }, effect: `${e.a.item}:${name}` }, out.error ? { ok: false, error: out.text } : { ok: true, result: out.text }));
+  const r = await e.store.tx((tx) => releaseResult(tx, e.a.ws, { policy, attempt: e.a.attempt, capability: { name: `${WEB}.${tool}`, version: 1 }, effect: `${e.a.item}:${name}` }, out.error ? { ok: false } : { ok: true, result: out.text }));
   return r.ok ? { ...out, text: evidencedText(z.string().parse(r.result), r.release) } : error(r.code, r.why);
 }
 
