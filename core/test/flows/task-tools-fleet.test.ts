@@ -220,20 +220,52 @@ test("fleet_catalog grants pages a long inventory through `after` and refuses a 
     "insert into core.grants (workspace_id, agent_id, connection, tool) select $1, a.id, 'clickhouse', 'tool_' || n || '_' || repeat('x', 50) from core.agents a cross join generate_series(1, 350) n where a.workspace_id = $1 and a.key = 'reader'",
     [l.ws],
   );
+  await l.q(
+    "insert into core.tools (workspace_id, connection, tool, access) select $1, 'clickhouse', 'tool_' || n || '_' || repeat('x', 50), case when n % 2 = 0 then 'write' else 'read' end from generate_series(1, 350) n",
+    [l.ws],
+  );
   const first = await l.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse"));
   if ("unknown" in first || !first.next) throw new Error("expected a first page with more rows");
+  const cursor: unknown = JSON.parse(Buffer.from(first.next, "base64url").toString("utf8"));
+  const nextTool = cursor !== null && typeof cursor === "object" && "tool" in cursor && typeof cursor.tool === "string" ? cursor.tool : "";
+  let finalCursor = first.next;
+  for (;;) {
+    const page = await l.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse", { after: finalCursor }));
+    if ("unknown" in page) throw new Error("known connection reported unknown");
+    if (!page.next) break;
+    finalCursor = page.next;
+  }
   const r = await run(
     l,
     aiden,
     () => agentTask(l, aiden, { title: "catalog grant pages" }),
     ["fleet_catalog", { section: "grants", query: "clickhouse", after: first.next }],
+    ["fleet_catalog", { section: "grants", query: "clickhouse", after: finalCursor }],
     ["fleet_catalog", { section: "grants", query: "clickhouse", after: "not-a-grants-cursor" }],
     ["fleet_catalog", { section: "agents", after: first.next }],
   );
-  expect(r.out[0]).toContain('"tool_99_');
-  expect(r.out[0]).not.toContain('"next"');
-  expect(r.out[1]).toContain("bad_cursor");
-  expect(r.out[2]).toContain("bad_args");
+  expect(nextTool).toContain("tool_");
+  expect(r.out[0]).toContain(`"tool":"${nextTool}"`);
+  expect(r.out[0]).toContain('"access":"read"');
+  expect(r.out[0]).toContain('"access":"write"');
+  expect(r.out[1]).not.toContain('"next"');
+  expect(r.out[2]).toContain("bad_cursor");
+  expect(r.out[3]).toContain("bad_args");
+}, 30_000);
+
+test("fleet_catalog grants returns each granted tool's access class", async () => {
+  const l = (w = await fresh());
+  const aiden = await l.agent("chief-of-staff");
+  const steward = await l.agent("fleet-steward");
+  await grantCore(l, aiden, "fleet_catalog");
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'slack', 'official', 'd', 'loaded') on conflict do nothing", [l.ws]);
+  await l.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'slack_live', 'slack', '{}', 'connected')", [l.ws]);
+  await l.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'slack_live', 'post', 'write'), ($1, 'slack_live', 'slack_owner', 'read')", [l.ws]);
+  await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_live', 'post'), ($1, $2, 'slack_live', 'slack_owner')", [l.ws, steward]);
+  const r = await run(l, aiden, () => agentTask(l, aiden, { title: "catalog grants" }), ["fleet_catalog", { section: "grants", query: "slack_live" }]);
+  expect(r.out[0]).toContain('"agents":[{"key":"fleet-steward"');
+  expect(r.out[0]).toContain('{"tool":"post","access":"write"}');
+  expect(r.out[0]).toContain('{"tool":"slack_owner","access":"read"}');
 }, 30_000);
 
 test("fleet_catalog names the agent that takes code work, and follows the setting", async () => {
