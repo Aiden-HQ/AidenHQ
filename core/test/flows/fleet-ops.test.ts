@@ -1905,9 +1905,15 @@ test("fleet_status lists an enabled vendor-MCP connection no agent holds, and co
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
   expect(s.ungranted_connections.items).toEqual([{ connection: "clickhouse", module: "clickhouse", status: "connected" }]);
   // Once an agent holds a tool of it, it leaves the list and the grant table names the holder.
-  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'clickhouse', 'run_select_query')", [w.ws, eng]);
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'clickhouse', 'run_select_query', 'read')", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'clickhouse', 'run_select_query'), ($1, $2, 'clickhouse', 'removed_tool')", [w.ws, eng]);
   expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).ungranted_connections.items).toEqual([]);
-  expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse"))).toEqual({ connection: "clickhouse", module: "clickhouse", status: "connected", agents: [{ key: "engineer", name: expect.any(String), enabled: true, tools: ["run_select_query"] }] });
+  expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse"))).toEqual({
+    connection: "clickhouse",
+    module: "clickhouse",
+    status: "connected",
+    agents: [{ key: "engineer", name: expect.any(String), enabled: true, tools: [{ tool: "removed_tool", access: null }, { tool: "run_select_query", access: "read" }] }],
+  });
   expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "intake"))).toMatchObject({ agents: [], note: expect.stringContaining("no agent holds") });
   expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "nope"))).toEqual({ unknown: ["clickhouse", "grafana", "intake"] });
 }, 60_000);
@@ -1920,6 +1926,7 @@ test("connectionGrants pages a large inventory by agent and tool without omissio
   const holder = (await w.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'holder', 'Holder', 'test') returning id", [w.ws]))[0]?.id;
   const many = Array.from({ length: 400 }, (_, i) => `tool_${String(i).padStart(3, "0")}_${"x".repeat(40)}`);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, 'clickhouse', unnest($3::text[])", [w.ws, holder, many]);
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) select $1, 'clickhouse', t, 'read' from unnest($2::text[]) t", [w.ws, many]);
   // Many agents with two tools each: the inventory spans several pages of agents too.
   const keys = Array.from({ length: 80 }, (_, i) => `agent-${String(i).padStart(3, "0")}`);
   await w.q("insert into core.agents (workspace_id, key, name, model) select $1, k, 'Agent', 'test' from unnest($2::text[]) k", [w.ws, keys]);
@@ -1931,7 +1938,15 @@ test("connectionGrants pages a large inventory by agent and tool without omissio
       where a.workspace_id = $1 and a.key = any($2::text[])`,
     [w.ws, keys],
   );
-  const got = new Map<string, string[]>();
+  await w.q(
+    `insert into core.tools (workspace_id, connection, tool, access)
+     select $1, 'clickhouse', t.tool, t.access
+       from core.agents a
+       cross join lateral (values ('read_' || a.key || '_' || repeat('a', 40), 'read'), ('write_' || a.key || '_' || repeat('b', 40), 'write')) t(tool, access)
+      where a.workspace_id = $1 and a.key = any($2::text[])`,
+    [w.ws, keys],
+  );
+  const got = new Map<string, { tool: string; access: string | null }[]>();
   const firstTools = new Map<string, Set<string>>();
   let after: string | undefined;
   let pages = 0;
@@ -1942,7 +1957,7 @@ test("connectionGrants pages a large inventory by agent and tool without omissio
     expect(JSON.stringify(r).length).toBeLessThanOrEqual(14_000);
     for (const a of r.agents) {
       const seen = firstTools.get(a.key) ?? new Set<string>();
-      seen.add(a.tools[0] ?? "");
+      seen.add(a.tools[0]?.tool ?? "");
       firstTools.set(a.key, seen);
       got.set(a.key, [...(got.get(a.key) ?? []), ...a.tools]);
     }
@@ -1953,8 +1968,8 @@ test("connectionGrants pages a large inventory by agent and tool without omissio
   }
   expect(pages).toBeGreaterThan(2);
   expect([...got.keys()].sort()).toEqual([...keys, "holder"].sort());
-  for (const key of keys) expect(got.get(key)).toEqual([`read_${key}_${"a".repeat(40)}`, `write_${key}_${"b".repeat(40)}`]);
-  expect(got.get("holder")).toEqual(many);
+  for (const key of keys) expect(got.get(key)).toEqual([{ tool: `read_${key}_${"a".repeat(40)}`, access: "read" }, { tool: `write_${key}_${"b".repeat(40)}`, access: "write" }]);
+  expect(got.get("holder")).toEqual(many.map((tool) => ({ tool, access: "read" })));
   expect((firstTools.get("holder")?.size ?? 0)).toBeGreaterThan(1);
   // A cursor whose later rows were withdrawn answers empty, not the first page again.
   const p1 = await w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse"));

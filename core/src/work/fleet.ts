@@ -347,9 +347,15 @@ const decodeGrantsCursor = (cursor: string): GrantsCursor | undefined => {
 export const isGrantsCursor = (cursor: string) => decodeGrantsCursor(cursor) !== undefined;
 
 const GrantConnection = z.object({ name: z.string(), module: z.string(), status: z.string() });
-const GrantRow = z.object({ key: z.string(), name: z.string(), enabled: z.boolean(), tool: z.string() });
+const GrantRow = z.object({
+  key: z.string(),
+  name: z.string(),
+  enabled: z.boolean(),
+  tool: z.string(),
+  access: z.enum(["read", "write", "destructive"]).nullable(),
+});
 
-/** Who can use connection `connection`, read from the grant table: each agent holding any of its tools, with the tools.
+/** Who can use connection `connection`, read from the grant table: each agent holding any of its tools, with each tool's access class.
  *  A page holds whole grant rows until the answer fits `GRANTS_REPLY_MAX`; `next` is the cursor of the first row left. */
 export async function connectionGrants(tx: Tx, ws: string, connection: string, o: { after?: string } = {}) {
   const c = (await tx.query("select name, module, status from core.connections where workspace_id = $1 and name = $2", [ws, connection])).rows[0];
@@ -366,17 +372,18 @@ export async function connectionGrants(tx: Tx, ws: string, connection: string, o
     where += " and (a.key, g.tool) >= ($3, $4)";
   }
   const { rows } = await tx.query(
-    `select a.key, a.name, a.enabled, g.tool from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+    `select a.key, a.name, a.enabled, g.tool, t.access from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+     left join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
      where ${where} order by a.key, g.tool`,
     params,
   );
   const conn = GrantConnection.parse(c);
   const all = z.array(GrantRow).parse(rows);
   const page = (upto: number) => {
-    const grouped = new Map<string, { key: string; name: string; enabled: boolean; tools: string[] }>();
+    const grouped = new Map<string, { key: string; name: string; enabled: boolean; tools: { tool: string; access: "read" | "write" | "destructive" | null }[] }>();
     for (const r of all.slice(0, upto)) {
       const held = grouped.get(r.key) ?? { key: r.key, name: r.name, enabled: r.enabled, tools: [] };
-      held.tools.push(r.tool);
+      held.tools.push({ tool: r.tool, access: r.access });
       grouped.set(r.key, held);
     }
     const more = upto < all.length ? all[upto] : undefined;
