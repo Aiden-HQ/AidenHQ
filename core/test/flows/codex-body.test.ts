@@ -588,7 +588,7 @@ for (const row of outcomes) {
   }, 30_000);
 }
 
-test("a turn that ends with no words and no call goes back on its thread up to twice, in a chat and on a task, then says it stopped", async () => {
+test("a turn that ends with no words goes back on its thread up to twice, in a chat and on a task, then says it stopped", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");
   const empty = { exit: "done", final: "", harnessSession: "t" };
@@ -598,7 +598,7 @@ test("a turn that ends with no words and no call goes back on its thread up to t
   const first = await box(l, chat, 1);
   await ends(l, first, empty);
   const second = await box(l, chat, 2);
-  expect(second.spec.prompt).toStartWith("Your last turn ended with no message and no tool call.");
+  expect(second.spec.prompt).toStartWith("Your last turn ended with no final message.");
   expect(second.spec.fresh).toBe(false);
   expect(second.volume).toBe(first.volume);
   await ends(l, second, { ...empty, final: "It is live." });
