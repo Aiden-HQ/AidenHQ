@@ -9,7 +9,7 @@ import { h, manifest, source } from "./world.ts";
 type Exec = NonNullable<Parameters<typeof dockerHost>[0]["exec"]>;
 type Result = Awaited<ReturnType<Exec>>;
 type Level = "settle" | "reserve";
-type Image = { id: string; digest: string; labels?: Record<string, string>; created?: string; tagged?: string; tags?: string[]; rmErr?: string; classic?: boolean };
+type Image = { id: string; digest: string; labels?: Record<string, string>; created?: string; tagged?: string; tags?: string[]; rmErr?: string; classic?: boolean; boxed?: boolean };
 const NOW = Date.parse("2026-12-09T08:00:00Z");
 const ago = (hours: number) => new Date(NOW - hours * 60 * 60_000).toISOString();
 
@@ -23,7 +23,7 @@ function world(o: { fail?: string[]; images?: Image[]; keep?: string[]; data?: s
     calls.push(argv);
     const k = argv.slice(0, 2).join(" ");
     if (argv[0] === "timeout") return fail("cache") ? { code: 1, out: "", err: "daemon busy" } : { code: 0, out: "", err: "" };
-    if (k === "docker ps") return { code: 0, out: "", err: "" };
+    if (k === "docker ps") return { code: 0, out: (o.images ?? []).some((i) => i.boxed && argv.includes(`ancestor=${i.id}`)) ? "box1\n" : "", err: "" };
     if (k === "docker image") {
       if (fail("image")) return { code: 1, out: "", err: "image step failed" };
       if (argv.includes("ls")) return { code: 0, out: (o.images ?? []).flatMap((i) => (i.tags ?? ["<none>:<none>"]).map((t) => JSON.stringify({ ID: i.id, Digest: i.digest, Repository: t.split(":")[0], Tag: t.split(":")[1] }))).join("\n"), err: "" };
@@ -110,13 +110,15 @@ test("images go by id, one with several references by each; one a container uses
       { id: "img-tags", digest: "sha256:t", tags: ["app:a", "app:b", "other:c"] },
       { id: "img-classic", digest: "sha256:c", tags: ["c:a", "d:b"], classic: true },
       { id: "img-free", digest: "sha256:f" },
+      // The classic store can refuse for the several names before it mentions the stopped container.
+      { id: "img-boxed", digest: "sha256:b", tags: ["b:a", "e:b"], classic: true, boxed: true },
       { id: "img-used", digest: "sha256:u", tags: ["u:a", "u:b"], rmErr: "Error response from daemon: conflict: unable to delete (must be forced) - image is being used by stopped container 0a1b" },
       { id: "img-stuck", digest: "sha256:s", tags: ["s:a", "s:b"], rmErr: "Error response from daemon: conflict: unable to delete (must be forced) - image is referenced in multiple repositories" },
       { id: "img-broken", digest: "sha256:x", rmErr: "Error: storage driver failed" },
     ],
   });
   const problems = await w.run();
-  expect(removed(w.order())).toEqual(["img-tags", "app@sha256:t other@sha256:t", "img-classic", "c@sha256:c d@sha256:c", "c:a d:b", "img-free", "img-used", "img-stuck", "s@sha256:s", "img-broken"]);
+  expect(removed(w.order())).toEqual(["img-tags", "app@sha256:t other@sha256:t", "img-classic", "c@sha256:c d@sha256:c", "c:a d:b", "img-free", "img-boxed", "img-used", "img-stuck", "s@sha256:s", "img-broken"]);
   expect(problems.filter((p) => p.startsWith("removing image"))).toEqual([expect.stringContaining("img-stuck"), expect.stringContaining("storage driver failed")]);
 });
 

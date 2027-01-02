@@ -92,6 +92,10 @@ export async function pruneUnusedImages(run: Run, keep: ReadonlySet<string>, o: 
   const drop = async (id: string): Promise<Result> => {
     const byId = await run(["docker", "image", "rm", id], { timeoutMs: left() });
     if (byId.code === 0 || !SEVERAL.test(byId.err)) return byId;
+    // The classic store can say this before it says a container uses the image, and removing names would strip them from it.
+    const users = await run(["docker", "ps", "-aq", "--filter", `ancestor=${id}`], { timeoutMs: left() });
+    if (users.code !== 0) return users;
+    if (users.out.trim()) return { code: 1, out: "", err: "image is being used by a container" };
     let last = byId;
     // The containerd store takes a repository's tags with its digest reference; the classic one leaves them for a second round.
     for (let round = 0; round < 2; round++) {
