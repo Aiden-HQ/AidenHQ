@@ -2,6 +2,7 @@
 // ports a sign-in reads (the vault, the status writer, the claude box).
 import type { ClaudeRun } from "../../launcher/protocol.ts";
 import { errText, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import type { Reason } from "../kinds/telemetry.ts";
 import type { Store } from "../store/index.ts";
 import type { BoxProcess } from "./providers/claude.ts";
 import type { ModelErrorKind, Provider, ProviderId, SaveSecretPort } from "./types.ts";
@@ -23,7 +24,7 @@ export type ProviderSignin = {
 };
 
 /** What a provider's status reads after a check or a disconnect: the connection-status record's own words. */
-type SigninStatus = ({ status: "connected"; account?: string } | { status: "needs_connect"; account?: null; forget?: true } | { status: "problem"; problem: string }) & { /** When the check behind this began: older than a newer sign-in, it changes nothing. */ observedAt?: number };
+type SigninStatus = ({ status: "connected"; account?: string; /** A person signed in or pasted a key just now; a check of the saved one says nothing of who. */ signin?: Record<string, never> } | { status: "needs_connect"; account?: null; forget?: true } | { status: "problem"; problem: string; reason: Reason }) & { /** When the check behind this began: older than a newer sign-in, it changes nothing. */ observedAt?: number };
 export type Checked = true | { kind: ModelErrorKind; message: string };
 export type Connected = { state: "connected"; account: string };
 
@@ -69,5 +70,10 @@ export const keyCheck = (make: (key: string) => Provider) => (key: string) => {
 };
 
 /** A check's outcome as the connection's status: connected, signed out when the provider refuses the login, otherwise failing with its words. */
-export const reportCheck = (d: Pick<ProviderSigninDeps, "report">, ws: WorkspaceId, id: string, r: Checked | { account: string }, o: { observedAt?: number } = {}) =>
-  d.report(ws, id, { ...(r === true ? { status: "connected" } : "account" in r ? { status: "connected", account: r.account } : r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message }), ...o });
+export const reportCheck = (d: Pick<ProviderSigninDeps, "report">, ws: WorkspaceId, id: string, r: Checked | { account: string }, o: { observedAt?: number; signin?: Record<string, never> } = {}) => {
+  const { signin, ...at } = o;
+  const by = signin ? { signin } : {};
+  if (r === true) return d.report(ws, id, { status: "connected", ...by, ...at });
+  if ("account" in r) return d.report(ws, id, { status: "connected", account: r.account, ...by, ...at });
+  return d.report(ws, id, { ...(r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message, reason: r.kind === "quota" ? "http_429" : r.kind === "transient" ? "unavailable" : "check_failed" }), ...at });
+};

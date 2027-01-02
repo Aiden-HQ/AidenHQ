@@ -365,7 +365,7 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
     const keepHang = m.bundle !== undefined && up.rows[0]?.status === "problem" && up.rows[0]?.problem === HANGING_PROBLEM;
     const outage = up.rows[0]?.outage === true && state.status !== "problem";
     if (!o.preview && !keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) {
-      const s = state.status === "problem" ? { status: "problem" as const, problem: state.problem ?? "it failed its last check" } : await cleared(tx, ws, name, c, state.status, up.rows[0]);
+      const s = state.status === "problem" ? { status: "problem" as const, problem: state.problem ?? "it failed its last check", reason: "module_down" as const } : await cleared(tx, ws, name, c, state.status, up.rows[0]);
       if (s) await reportStatus(tx, ws, name, s);
     }
     // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
@@ -401,7 +401,7 @@ async function cleared(tx: Tx, ws: WorkspaceId, name: string, c: Connection, sta
     if (!saved.rowCount) return { status, reason: null };
     if (!loaders) return undefined;
   }
-  return { status: "connected", reason: null, ...(was.connected_at ? { connectedAt: was.connected_at } : {}), ...(was.last_ok_at ? { lastOkAt: was.last_ok_at } : {}) };
+  return { status: "connected", reason: null, how: "module", ...(was.connected_at ? { connectedAt: was.connected_at } : {}), ...(was.last_ok_at ? { lastOkAt: was.last_ok_at } : {}) };
 }
 
 /**
@@ -484,7 +484,7 @@ export async function refuseModule(store: Store, ws: WorkspaceId, name: string, 
   await store.tx(async (tx) => {
     await lockRoutines(tx, ws, [name]);
     await upsertModule(tx, ws, name, { tier, version: null, digest, why, services: {} });
-    await reportModuleStatus(tx, ws, name, { status: "problem", problem: `${REFUSED_PROBLEM}${why}` });
+    await reportModuleStatus(tx, ws, name, { status: "problem", problem: `${REFUSED_PROBLEM}${why}`, reason: "module_down" });
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
     // Its subscriptions go with its declarations; where they stood is kept, so what was logged meanwhile is delivered when it loads.
     await parkSubscriptions(tx, ws, name);

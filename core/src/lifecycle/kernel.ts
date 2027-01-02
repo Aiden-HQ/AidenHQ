@@ -7,6 +7,7 @@ import { boardPart, firstRunRoutes } from "../board/index.ts";
 import { isCoreTool } from "../tool-rows/index.ts";
 import { search } from "../search/index.ts";
 import { WorkspaceId, log as kernelLog, refuse } from "../kinds/index.ts";
+import { wireName } from "../kinds/telemetry.ts";
 import { zoneOr } from "../schedule/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.ts";
 import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type ModuleHost, type Registry, type Signin } from "../modhost/index.ts";
@@ -391,8 +392,10 @@ export async function runKernel(env: Env): Promise<void> {
     reports = reportProblems({ store: core.store, ws, view: core.view, host, updater: () => updater.state(), release, fetch });
     // A source is named only when an official module declares it; any other is `custom`.
     const officialSource = (source: string) => ([...(core.modules?.registry.modules.values() ?? [])].some((m) => m.tier === "official" && Object.hasOwn(m.manifest.sources ?? {}, source)) ? source : null);
+    // A connection too: the one an official module ships, or the ChatGPT plan's own login.
+    const officialConnection = (name: string) => (name === "chatgpt" || [...(core.modules?.registry.modules.values() ?? [])].some((m) => m.tier === "official" && Object.hasOwn(m.manifest.connections ?? {}, name)) ? wireName(name) : null);
     // Counted only while the exporter sends (the updater's opt-out and the owner's latest word, as its last pass judged them).
-    health = startHealthTelemetry({ store: core.store, ws, view: core.view, consent: async () => exporter.sending(), officialSource, webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname });
+    health = startHealthTelemetry({ store: core.store, ws, view: core.view, consent: async () => exporter.sending(), officialSource, officialConnection, webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname });
   }
   boot.lap("core and modules");
   started = { registry: core.modules?.registry };

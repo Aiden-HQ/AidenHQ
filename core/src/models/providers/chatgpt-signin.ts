@@ -55,7 +55,7 @@ export function chatgptSignin(d: ProviderSigninDeps) {
       d.log("chatgpt signed in", { plan: t.plan ?? "unknown" });
     }
     const account = t.email ?? t.account_id;
-    await reportCheck(d, ws, "chatgpt", { account }, began);
+    await reportCheck(d, ws, "chatgpt", { account }, fresh ? { signin: {} } : began);
     return { state: "connected", account };
   }
   // A saved login that fails reports the connection; a new one that fails leaves the saved login and its status alone.

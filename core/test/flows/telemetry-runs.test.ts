@@ -130,6 +130,10 @@ test("a failed run's cause comes from its end code and the gateway's last call, 
   expect(runCause("harness_failed", "failed", null)).toBe("harness_exit");
   expect(runCause("fault", "failed", call("ok", 200))).toBe("harness_exit");
   expect(runCause(null, "failed", null)).toBe("other");
+  // The model answered with nothing usable, unless the call itself failed; a run caught repeating a tool call is going nowhere.
+  for (const code of ["no_reply", "no_call", "text_as_call"] as const) expect(runCause(code, "failed", call("ok", 200))).toBe("model_output");
+  expect(runCause("no_reply", "failed", call("transient", 503))).toBe("model_error");
+  expect(runCause("tool_loop", "failed", call("ok", 200))).toBe("stalled");
   // A code that names its cause keeps it, whatever the last call said.
   expect(runCause("spend_limit", "failed", call("auth", 401))).toBe("spend_limit");
   expect(runCause("no_start", "failed", null)).toBe("box_start");

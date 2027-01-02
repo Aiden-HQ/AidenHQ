@@ -2,6 +2,7 @@ import { z } from "zod";
 import { log } from "./log.ts";
 
 export { log, onErrorReport, reportBoardError, type ErrorReport } from "./log.ts";
+export { onRefresh, reportRefresh, type RefreshResult } from "./refresh-report.ts";
 export { AGENT_ENDED, AGENT_FAILED, ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, FEED_TASK, OPEN_TASK, OWED, PARKED, SLOTS, STANDING } from "./sql.ts";
 export { MASK, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
 

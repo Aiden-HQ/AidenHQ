@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { log, reportBoardError } from "../../src/kinds/index.ts";
+import { log, reportBoardError, reportRefresh } from "../../src/kinds/index.ts";
 import { Component, Event, parseEvent } from "../../src/kinds/telemetry.ts";
 import { append } from "../../src/events/index.ts";
 import { startListeners } from "../../src/sources/index.ts";
@@ -67,6 +67,10 @@ test("an HTTP status on the error or its cause is carried as a number; no messag
   expect(direct).toMatchObject({ component: "update loop", status: 500 });
   expect(JSON.stringify(direct)).not.toMatch(/acme|secret/);
   expect(errorRow({ origin: "server", component: "update loop", fields: new Error("x", { cause: Object.assign(new Error("y"), { statusCode: 429 }) }), site }, opts).status).toBe(429);
+  // The source whose call failed, by its official name, tells one source's failure from another's.
+  const call = (source: string) => errorRow({ origin: "server", component: "sources", fields: Object.assign(new Error("x"), { source }), site }, { ...opts, officialSource: (x) => (x === "slack" ? "slack" : null) });
+  expect([call("slack").source, call("acme_crm").source]).toEqual(["slack", "custom"]);
+  expect(call("slack").fingerprint).not.toBe(call("acme_crm").fingerprint);
   // Out of range, not a number or absent: none; and an error without a status keeps the fingerprint it always had.
   const plain = errorRow({ origin: "server", component: "update loop", fields: new Error("x"), site }, opts);
   expect(errorRow({ origin: "server", component: "update loop", fields: Object.assign(new Error("x"), { status: 99999 }), site }, opts).status).toBeNull();
@@ -123,7 +127,7 @@ test("the kernel counts an hour in memory and writes it to the event log once, o
   const settings: Record<string, unknown> = {};
   const clock = { at: Date.parse("2026-12-11T11:10:00Z") };
   const consent = { on: true };
-  const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: (_ws, k) => settings[k] }, consent: async () => consent.on, officialSource: (s) => (s === "slack" ? "slack" : null), webDir: web, now: () => clock.at });
+  const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: (_ws, k) => settings[k] }, consent: async () => consent.on, officialSource: (s) => (s === "slack" ? "slack" : null), officialConnection: (c) => (c === "slack" ? "slack" : null), webDir: web, now: () => clock.at });
   const rows = async () => (await w.q("select source_id, body from events.log where workspace_id = $1 and kind = $2 order by position", [w.ws, HOUR_KIND])) as { source_id: string; body: unknown }[];
   h.start();
   await h.tick();
@@ -167,7 +171,7 @@ test("the kernel counts an hour in memory and writes it to the event log once, o
 test("nothing is counted or written while the server has telemetry off", async () => {
   const w = await fresh();
   const clock = { at: Date.parse("2026-12-11T11:10:00Z") };
-  const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: () => undefined }, consent: async () => false, officialSource: () => null, webDir: "/nonexistent", now: () => clock.at });
+  const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: () => undefined }, consent: async () => false, officialSource: () => null, officialConnection: (c) => (c === "slack" ? "slack" : null), webDir: "/nonexistent", now: () => clock.at });
   h.start();
   try {
     await h.tick();
@@ -255,7 +259,22 @@ test("an hour's liveness says which listeners ended and how, and which release t
   await w.q("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'slack', 'slack', 'src_slack_telemetry')", [w.ws]);
   await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'slack', 'T-acme', now())", [w.ws]);
   const clock = { at: Date.parse("2026-12-11T11:10:00Z") };
-  const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: () => undefined }, consent: async () => true, officialSource: (x) => (x === "slack" ? "slack" : null), webDir: "/nonexistent", now: () => clock.at });
+  // A sleep that began before the hour and ended in it, one that ended the hour before, and a restart.
+  const marks = [["suspend", "2026-12-11T10:59:00Z", 600_000], ["suspend", "2026-12-11T11:20:00Z", 7_200_000], ["boot", "2026-12-11T11:30:00Z", 45_000]].map(([kind, at, ms]) => ({ kind, at, ms }));
+  await w.q(
+    `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, '2026-12-11T11:59:00Z', '2026-12-11T11:30:00Z', 1, $2)
+     on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, events = excluded.events`,
+    [w.ws, JSON.stringify(marks)],
+  );
+  // Telemetry was off until an hour into the sleep: only what came after counts.
+  await w.q("insert into core.telemetry (workspace_id, install_id, position, usage_through, cut_at) values ($1, $2, 0, '2026-12-10', '2026-12-11T10:20:00Z') on conflict (workspace_id) do update set cut_at = excluded.cut_at", [w.ws, "7d1d1c55-8a0b-4a8e-9a43-3f5e0a2b9c11"]);
+  // A scope 10 minutes past its planned poll; one waiting for a sign-in and a finished history are not late.
+  const scope = (name: string, state: string, next: string, auth: unknown) =>
+    w.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms, next_at, auth, retired_at) values ($1, 'slack', 'T-acme', $2, $3, 'keep', 1, 60000, $4, $5, case when $3 = 'retired' then now() end)", [w.ws, name, state, next, auth === null ? null : JSON.stringify(auth)]);
+  await scope("C1", "starting", "2026-12-11T11:50:00Z", null);
+  await scope("C2", "starting", "2026-12-10T11:50:00Z", { connection: "slack", message: "acme", fails: 1 });
+  await scope("history:C3", "retired", "2026-12-01T00:00:00Z", null);
+  const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: () => undefined }, consent: async () => true, officialSource: (x) => (x === "slack" ? "slack" : null), officialConnection: (c) => (c === "slack" ? "slack" : null), webDir: "/nonexistent", now: () => clock.at });
   h.start();
   await h.tick();
   let ended = false;
@@ -269,6 +288,21 @@ test("an hour's liveness says which listeners ended and how, and which release t
   try {
     await until("the listener ended", async () => (ended && (await w.q("select 1 from core.source_accounts where lease_holder is null")).length === 1) || undefined);
     await listeners.stop();
+    // A saved sign-in renewed twice, refused once and unanswered once; one of the owner's own connection is not named.
+    reportRefresh("slack", { ok: true });
+    reportRefresh("slack", { ok: true });
+    reportRefresh("slack", "no_answer");
+    reportRefresh("slack", { refused: "invalid_refresh_token" });
+    reportRefresh("acme_crm", { refused: "other" });
+    // A paused account owes no poll until its pause ends, and a scope with no next pass owes none.
+    await w.q("insert into core.source_accounts (workspace_id, source, account, live_since, paused_until) values ($1, 'slack', 'T-paused', now(), '2026-12-12T00:00:00Z'), ($1, 'slack', 'T-done', now(), '2026-12-11T00:00:00Z')", [w.ws]);
+    await w.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms, next_at) values ($1, 'slack', 'T-paused', 'C4', 'starting', 'keep', 1, 60000, '2026-12-11T01:00:00Z'), ($1, 'slack', 'T-done', 'C5', 'starting', 'keep', 1, 60000, null)", [w.ws]);
+    // Nor does a source whose connection waits for a sign-in.
+    await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'acme-crm', 'local', 'd', 'loaded')", [w.ws]);
+    await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'acme-crm', 'acme-crm', '{}', 'needs_connect')", [w.ws]);
+    await w.q("insert into core.source_schemas (workspace_id, source, module, schema, connection) values ($1, 'acme-crm', 'acme-crm', 'src_acme_crm', 'acme-crm')", [w.ws]);
+    await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'acme-crm', 'A', now())", [w.ws]);
+    await w.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms, next_at) values ($1, 'acme-crm', 'A', 'C6', 'starting', 'keep', 1, 60000, '2026-12-11T01:00:00Z')", [w.ws]);
     const release = "core-2026.12.14";
     const state = { running: "core-2026.12.13", running_kernel: null, previous: null, phase: "good", settled: true, capabilities: [], alerts: [], available: { release, kernel: "k", manifest_sha256: "d", upgrade: "manual", notes: [], manifest: {} }, night: null };
     const unused = async () => undefined;
@@ -277,7 +311,7 @@ test("an hour's liveness says which listeners ended and how, and which release t
     await h.tick();
     const [row] = (await w.q("select source_id, body from events.log where workspace_id = $1 and kind = $2", [w.ws, HOUR_KIND])) as { source_id: string; body: unknown }[];
     const live = hourEvents({ sourceId: row!.source_id, body: row!.body }, id).events.find((e) => e.kind === "kernel.liveness");
-    expect(Event.parse(live)).toMatchObject({ listen_ends: [{ source: "slack", reason: "worker_restarted", n: 1 }], update_blocked: { to: release, reason: "manual_upgrade" } });
+    expect(Event.parse(live)).toMatchObject({ listen_ends: [{ source: "slack", reason: "worker_restarted", n: 1 }], update_blocked: { to: release, reason: "manual_upgrade" }, slept_s: 3_600, down_s: 45, refreshes: [{ connection: "slack", ok: 2, no_answer: 1, refused: { invalid_refresh_token: 1 } }, { connection: "custom", ok: 0, no_answer: 0, refused: { other: 1 } }], feeds: expect.arrayContaining([expect.objectContaining({ source: "slack", scopes: 4, poll_late_s: 600 }), expect.objectContaining({ source: "custom", scopes: 1, poll_late_s: null })]) });
     expect(JSON.stringify(row!.body)).not.toMatch(/acme/);
   } finally {
     await h.stop();

@@ -155,7 +155,7 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
   p.host.auto = o.auto ?? true;
   const l = createUpdateLoop({
     client: p.client,
-    review: async (t) => (reviewed.push(t), o.order?.push("review"), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean", ...(o.failOpen ? { failOpen: true } : {}) }),
+    review: async (t) => (reviewed.push(t), o.order?.push("review"), o.verdict === "reject" ? { decision: "reject", reason: "secret_exfiltration: posts the vault" } : { decision: "approve", reason: "clean", ...(o.failOpen ? { failOpen: true } : {}) }),
     owner: { once: async (id, text, kind) => void told.push(`${id}|${text}${kind === "info" ? "|info" : ""}`) },
     incidents: {
       raise: async (a) => void told.push(`raise:${a.cause}:${a.episode}|${a.text}${a.severity ? `|${a.severity}` : ""}`),
@@ -677,7 +677,7 @@ test("the owner's Retry installs only the release it retries: it opens no chain"
 
 test("a release the night does not start is noted with why; a wait for the night window and Update now are not", async () => {
   const noted: string[] = [];
-  observeUpdateBlocks((to, reason) => noted.push(`${to} ${reason}`));
+  observeUpdateBlocks((to, ...why) => noted.push([to, ...why].filter(Boolean).join(" ")));
   try {
     const waiting = { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "manual" as const, notes: [], manifest: { release: TARGET.release } };
     const manual = loop(pair({ available: waiting }));
@@ -688,7 +688,7 @@ test("a release the night does not start is noted with why; a wait for the night
     await loop(pair({ available: waiting }), { auto: false }).l.tick();
     expect(noted).toEqual([]);
     await loop(pair({}), { verdict: "reject" }).l.tick();
-    expect(noted.splice(0)).toEqual([`${TARGET.release} review_refused`]);
+    expect(noted.splice(0)).toEqual([`${TARGET.release} review_refused secret_exfiltration`]);
     // Past the retry cap the night never files it again, whatever the hour.
     await loop(pair({ failed: { last: "pulled" }, retries: retryOf("2026-12-06T22:00:00.000Z", 3) }), { now: "2026-12-07T12:00:00+04:00" }).l.tick();
     expect(noted.splice(0)).toEqual([`${TARGET.release} retry_requires_owner`]);

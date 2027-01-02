@@ -46,7 +46,7 @@ import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { moduleSecrets, type ModuleSecrets, type SecretCheck } from "./module-secrets.ts";
 export { moduleSecretName, pasteableSecrets, readModuleSecret } from "./module-secrets.ts";
-import { clearHangProblem, markHangProblem, reportStatus } from "./status.ts";
+import { clearHangProblem, markHangProblem, recordApp, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 import { AgentId, errText, log } from "../kinds/index.ts";
@@ -75,6 +75,7 @@ export { checkLocalModules } from "./check-local.ts";
 export { type LoadedModule, type Registry, type SettingsView } from "./registry.ts";
 export { TIER } from "./module.ts";
 export { redirectOf, resolveRoute, signinOrigin } from "./route.ts";
+import { authOf } from "./connection.ts";
 export { authOf, resolveConnections, signingSecret } from "./connection.ts";
 export { channelReceipts, KERNEL_DIGEST, notReadOnly, reservedNameClaim, seedKernelModule } from "./registry.ts";
 export type { Access } from "./access.ts";
@@ -88,7 +89,7 @@ export { declaresOwnerGranted, suggestions, type Facts } from "./suggest.ts";
 export { asEnv, connectedValue, inUse, moduleServices, onDemandServices, ownServiceUrl, type OnDemand, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, probeAuthorized, RECHECK_MS, type Signin } from "./signin.ts";
 export { type Pairing } from "./owner-code.ts";
-export { markSignedOut, OUTAGE_NOTICE_MS, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Status } from "./status.ts";
+export { markSignedOut, OUTAGE_NOTICE_MS, recordApp, reportNeed, reportStatus, statusWriter, STATUS_COLS, StatusAccount, StatusRow, type Status } from "./status.ts";
 export { reportHealth } from "./status.ts"; // test seam: a flow test reports a vendor answer while a module is hung
 export { loadSkills, type SkillIndex } from "./skills.ts";
 export { HostRefused, type InvokeResult, type LiveCall } from "./workers.ts";
@@ -369,7 +370,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     await apps.provision(name);
     await apps.reconcile();
     // A revision may move a connection's endpoint: its saved accounts are checked against the new destination.
-    await reconcileBindings();
+    await reconcileBindings("release_changed");
     // The revision's worker declares its own tools: the catalog reads them before the publish answers (vendors' lists
     // stay on the background refresh).
     await toolHost.refreshStrict(name);
@@ -778,7 +779,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // A secret map's entries are its accounts and need no sign-in: a row left `needs_connect` (carried, or made by an earlier load) while
   // the map holds an entry is connected, as nothing else would ever read it.
   const mapped = (name: string) => registry.connection(name)?.auth.kind === "secret_map";
-  const reconcileBindings = async () => {
+  // `why`: what moved them when it was not the owner's own app: at a start or a publish, the release.
+  const reconcileBindings = async (why: "release_changed" | "app_changed") => {
     const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and (status in ('connected', 'needs_connect')) and module = any($2)", [o.ws, [...registry.modules.keys()]]);
     for (const r of rows) {
       const name = String(r.name);
@@ -789,8 +791,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       await store.tx(async (tx) => {
         const now = await tx.query("select status, unbound from core.connections where workspace_id = $1 and name = $2 for update", [o.ws, name]);
         const row = now.rows[0];
-        if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true, ...(changed ? { problem: `Your ${registry.connection(name)?.decl.title ?? registry.connection(name)?.module.manifest.title ?? name} app changed since it was connected: Connect again` } : {}) });
-        else if (row?.status === "needs_connect" && fits && (row.unbound === true || mapped(name))) await reportStatus(tx, o.ws, name, { status: "connected" });
+        if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true, reason: changed ? "app_changed" : why, ...(changed ? { problem: `Your ${registry.connection(name)?.decl.title ?? registry.connection(name)?.module.manifest.title ?? name} app changed since it was connected: Connect again` } : {}) });
+        else if (row?.status === "needs_connect" && fits && (row.unbound === true || mapped(name))) await reportStatus(tx, o.ws, name, { status: "connected", how: "module" });
       });
     }
   };
@@ -856,9 +858,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     registry.resolve();
     mcp.reset();
     await toolHost.refresh();
-    await reconcileBindings();
+    await reconcileBindings("app_changed");
   };
-  const secrets = moduleSecrets({ vault: o.vault, registry, creds, check: o.checkSecret, rebind: reconcileBindings, changed: settingsChanged });
+  const reentered = async (module: string, secret: string) => {
+    for (const [name, c] of Object.entries(registry.modules.get(module)?.manifest.connections ?? {})) {
+      const auth = authOf(c);
+      if (auth.kind === "secret_map" && auth.secret_map === secret) await store.tx((tx) => recordApp(tx, o.ws, module, name, "reentered"));
+    }
+  };
+  const secrets = moduleSecrets({ vault: o.vault, registry, creds, check: o.checkSecret, rebind: () => reconcileBindings("app_changed"), changed: settingsChanged, reentered });
   const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, ...(o.board ? { board: httpsBoard(o.board).origin } : {}), ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => secrets.ownerSave(module, name, value, { issued: true }) });
   // The start admits every module the load read as a live pass admits a revision, against the whole read set.
   // A start that fails leaves no module code, tool refresh or pool behind.
@@ -914,7 +922,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     await apps.reconcile();
     // Against the settings as they read now: a reload since the load is not missed.
     registry.resolve();
-    await reconcileBindings();
+    await reconcileBindings("release_changed");
   } catch (err) {
     await toolHost.stop();
     await workers.stop();

@@ -20,9 +20,16 @@ const Seconds = z.number().int().min(0).max(86_400 * 366);
 
 const Producer = z.enum(["kernel", "updater"]);
 export const Status = z.enum(["connected", "needs_connect", "problem", "disabled"]);
-/** Why a connection's status moved: a literal the producer picks at the call site, never parsed from text. */
+/**
+ * Why a connection's status moved: a literal the producer picks at the call site, never parsed from text. Our own doing:
+ * `release_changed` (an update moved where its saved sign-in may go), `scopes_added` (the release asks for access the saved sign-in
+ * lacked), `app_outdated` (an agent's own app needs a reinstall) and `module_down` (its module did not load or hangs).
+ */
 export type Reason = z.infer<typeof Reason>;
-export const Reason = z.enum(["unauthorized", "unavailable", "timeout", "http_5xx", "http_429", "refresh_refused", "no_refresh_token", "parse_error", "owner", "app_changed", "module_refused", "unknown"]);
+export const Reason = z.enum([
+  "unauthorized", "unavailable", "timeout", "http_5xx", "http_429", "refresh_refused", "no_refresh_token", "parse_error", "owner", "app_changed", "module_refused", "unknown",
+  "release_changed", "scopes_added", "app_outdated", "module_down", "check_failed", "sso_required", "org_approval", "app_access",
+]);
 // The updater's in-flight phases (core/src/updater/decide.ts `InFlight`); the updater producer pins them equal in its tests.
 export const InFlightPhase = z.enum(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting"]);
 export const Phase = z.union([InFlightPhase, z.enum(["good", "failed", "failed_forward", "failed_hard", "none"])]);
@@ -77,17 +84,31 @@ const HostDaily = z.strictObject({
   phase: Phase,
   retry_pending: z.boolean(),
 });
+export const HealedBy = z.enum(["check", "call", "module"]);
+export type HealedBy = z.infer<typeof HealedBy>;
 const ConnectionTransition = z.strictObject({
   ...base,
   kind: z.literal("connection.transition"),
   connection: z.union([OfficialName, z.literal("custom")]),
   module: z.union([OfficialName, z.literal("custom")]),
-  // `account`: one account of a multi-account connection moved (a secondary account's refresh refused), never which one.
-  scope: z.enum(["connection", "account"]),
+  // `account`: one account of a multi-account connection moved (a secondary account's refresh refused), never which one. `app`: an
+  // agent's own app, `need`: one part of it (an organization's sign-on) asked for the owner; the connection itself may stay connected.
+  scope: z.enum(["connection", "account", "app", "need"]),
   from: Status.nullable(),
   to: Status,
   reason: Reason.nullable(),
   down_s: Seconds.nullable(),
+  // With `to: connected`, and absent from releases before they were sent. Who ended it, as the action recorded it: a `person` who
+  // signed in, or `itself` (a refresh, a retry, a check, a module back); absent too when what ended it was not seen (a need, an app).
+  by: z.enum(["person", "itself"]).optional(),
+  // A person finished a sign-in: the connection's first, or one over an earlier one. `from: connected` is one that still worked.
+  signin: z.enum(["first", "again"]).optional(),
+  // With `by: itself`, what brought it back: a check the kernel made, the next real call, or its module loading again.
+  how: HealedBy.optional(),
+  // Why it was not connected until now, or why a working one had to be signed in again; null when nothing recorded says.
+  cause: Reason.nullable().optional(),
+  // With any other `to`: whether it had ever worked. One never connected is set-up, not a lost connection.
+  worked: z.boolean().optional(),
 });
 const UpgradeProblem = z.strictObject({
   ...base,
@@ -170,6 +191,9 @@ export const ContainerRole = z.enum(["postgres", "kernel", "caddy", "launcher", 
  */
 export const UsageRole = z.enum([...ContainerRole.options, "agent", "job", "runner", "claude", "updater", "docker"]);
 
+/** A source an official module declares, by its shipped name (the SDK's source grammar). */
+const SourceName = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/);
+
 const ErrorFingerprint = z.strictObject({
   ...base,
   kind: z.literal("error.fingerprint"),
@@ -180,13 +204,13 @@ const ErrorFingerprint = z.strictObject({
   code: z.union([Errno, SqlState]).nullable(),
   // The HTTP status the error carried (or its cause), when it had one; absent from releases before it was sent.
   status: z.number().int().min(100).max(599).nullable().optional(),
+  // The source whose call failed, when one did.
+  source: z.union([SourceName, z.literal("custom")]).optional(),
   frames: z.array(Frame).max(5),
   // sha256 of origin, component, name, code and frames: the same failure on any install has the same one.
   fingerprint: z.string().regex(/^[0-9a-f]{16}$/),
   count: Count,
 });
-/** A source an official module declares, by its shipped name (the SDK's source grammar). */
-const SourceName = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/);
 /** How a held vendor connection (a source's `listen`) ended: its worker restarted, its lease was lost or not renewed in time, the
  *  call ran out of time, a new revision replaced its worker (planned), or it failed. */
 export const ListenEnd = z.enum(["worker_restarted", "lease", "timeout", "replaced", "failed"]);
@@ -194,15 +218,26 @@ export type ListenEnd = z.infer<typeof ListenEnd>;
 /** Why the automatic update did not start a waiting release (a routine wait for the night window is not one). */
 export const UpdateBlock = z.enum(["manual_upgrade", "review_refused", "updater_refused", "retry_requires_owner"]);
 export type UpdateBlock = z.infer<typeof UpdateBlock>;
+/** What the AI review of an update refused it as (the SDK's `MALICE_CODES`; pinned equal in the kernel's tests). */
+export const ReviewRefusal = z.enum(["malicious", "secret_exfiltration", "prompt_injection"]);
+export type ReviewRefusal = z.infer<typeof ReviewRefusal>;
 const Feed = z.strictObject({
   source: z.union([SourceName, z.literal("custom")]),
   scopes: Count,
-  // The longest any live scope has gone without a poll, at the hour's end.
+  // Superseded by `poll_late_s`: it counted scopes no longer polled. Null from releases that send that one.
   poll_age_s: Seconds.nullable(),
+  // How long past its next planned poll the latest scope is, at the hour's end (null: none is due).
+  poll_late_s: Seconds.nullable().optional(),
   finished: Count,
   failed: z.partialRecord(IngestFailure, Count),
   gaps: Count,
 });
+/** The codes a vendor refuses to renew a sign-in with: OAuth's own, Slack's, GitHub's and OpenAI's names for them, or `other`. */
+export const RefreshRefusal = z.enum([
+  "invalid_grant", "invalid_client", "unauthorized_client", "invalid_client_id", "bad_client_secret", "incorrect_client_credentials", "invalid_refresh_token", "bad_refresh_token",
+  "invalid_token", "invalid_request", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated", "other",
+]);
+export type RefreshRefusal = z.infer<typeof RefreshRefusal>;
 const KernelLiveness = z.strictObject({
   ...base,
   kind: z.literal("kernel.liveness"),
@@ -220,7 +255,13 @@ const KernelLiveness = z.strictObject({
   // Listeners that ended without being asked to, per source and way; absent from releases before it was sent.
   listen_ends: z.array(z.strictObject({ source: z.union([SourceName, z.literal("custom")]), reason: ListenEnd, n: Count })).max(100).optional(),
   // The waiting release the automatic update did not start in this hour, and why.
-  update_blocked: z.strictObject({ to: Release, reason: UpdateBlock }).optional(),
+  update_blocked: z.strictObject({ to: Release, reason: UpdateBlock, refused_as: ReviewRefusal.optional() }).optional(),
+  // Saved sign-ins renewed with the vendor this hour, per connection: renewed, no usable answer, or refused per code.
+  refreshes: z.array(z.strictObject({ connection: z.union([OfficialName, z.literal("custom")]), ok: Count, no_answer: Count, refused: z.partialRecord(RefreshRefusal, Count) })).max(100).optional(),
+  // Seconds the host slept, and seconds no kernel ran (a restart, an update, a host that was off), each counted whole in the hour it
+  // ended: a sleep over several hours has no other row. Absent from releases before they were sent.
+  slept_s: Seconds.optional(),
+  down_s: Seconds.optional(),
 });
 const HostHealth = z.strictObject({
   ...base,
@@ -357,6 +398,10 @@ const OwnerDaily = z.strictObject({
   // Alerts, decisions and reports still undelivered after 24 hours; with the newest day only.
   queued_over_24h: Count.optional(),
 });
+/** The automatic retries told apart in `work.daily.stops.silent`. */
+export const SILENT_TRIES = 5;
+/** Stopped work that ended one way, and per WAIT_BUCKETS how long after its first failure. */
+const StopsEnded = z.strictObject({ n: Count, s: CountBuckets(WAIT_BUCKETS) });
 const WorkDaily = z.strictObject({
   ...base,
   kind: z.literal("work.daily"),
@@ -373,6 +418,10 @@ const WorkDaily = z.strictObject({
   stranded: z.strictObject({ open: Count, age: CountBuckets(AGE_BUCKETS), cycles: Count }).nullable(),
   // Model calls the spend ledger hasn't priced yet, by age, and the ones it zeroed in the last 7 days when no price could be had.
   estimates: z.strictObject({ open: Count, age: CountBuckets(AGE_BUCKETS), zeroed_7d: Count }).nullable(),
+  // Work whose run failed and that ended this day: by itself, or by a person who pressed Retry (`retried`), wrote on the stopped task
+  // (`continued`) or closed it. `open`: tasks stopped now until somebody acts, with the newest day only. `silent`: of `itself`, those an
+  // automatic retry finished before anybody was told, by which try (the last: the fifth or later). `told`: those the owner was told of.
+  stops: z.strictObject({ itself: StopsEnded, person: StopsEnded, retried: Count, continued: Count, open: Count.nullable(), silent: z.array(Count).length(SILENT_TRIES).optional(), told: Count.optional() }).optional(),
 });
 const AppsDaily = z.strictObject({
   ...base,
@@ -417,9 +466,10 @@ export type RunEndCode = z.infer<typeof RunEndCode>;
 /**
  * Why a run that did not finish failed, derived in code from the attempt's end code and the model gateway's last call for it (never
  * from text): the provider refused the key, the account is out of credit, rate-limited, or errored; our spend cap; the box would
- * not start or its tools never answered; the progress judge stopped it; it timed out; the harness exited; anything else.
+ * not start or its tools never answered; the progress judge stopped it; it timed out; the harness exited; the model answered with
+ * nothing usable (no reply, no call, a call written as text); anything else.
  */
-export const RunCause = z.enum(["model_auth", "model_credit", "model_rate", "model_error", "spend_limit", "box_start", "tools_unreachable", "stalled", "timeout", "harness_exit", "other"]);
+export const RunCause = z.enum(["model_auth", "model_credit", "model_rate", "model_error", "model_output", "spend_limit", "box_start", "tools_unreachable", "stalled", "timeout", "harness_exit", "other"]);
 export type RunCause = z.infer<typeof RunCause>;
 /** Why a tool call failed, set where it was answered: not offered, bad arguments, a repeat refused, the call threw, the tool said no. */
 export const ToolFailure = z.enum(["unknown_tool", "schema", "repeated", "failed", "refused"]);

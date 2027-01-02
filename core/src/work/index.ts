@@ -31,9 +31,10 @@ export { createRepeat, repeatWords } from "./repeat.ts";
 export { CANARY, PROOF_FILER, ProofEvidence, ProofSpec, proofCause, settleProof, type ProofSkip, type ProofVerdict } from "./proofs.ts";
 export { IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncident, recordIncidentFacts, replaceIncidentFacts, rekeyIncident, resolveIncident, type IncidentPort } from "./incidents.ts";
 export { stalledIncidents } from "./incidents.ts"; // test seam: the scheduler runs it once a minute on the wall clock; the stall tests drive it on the world clock
-export { unarmedSql } from "./unarmed-sql.ts";
+export { episodeKey, unarmedSql } from "./unarmed-sql.ts";
+export { UNARMED_EVENT } from "./unarmed-event.ts";
 export { SETTLE_NOTICE } from "./unarmed.ts";
 export { blocksAgentWork } from "./blocking.ts";
 export { startDeliveryHealth } from "./delivery-health.ts";
-export { isOpenTask } from "./decide.ts";
+export { FAULTS, isOpenTask } from "./decide.ts";
 export { askReview, askSeams, gateAnswer } from "./asks.ts";

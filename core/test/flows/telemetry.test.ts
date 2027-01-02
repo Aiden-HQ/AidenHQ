@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { append, prune } from "../../src/events/index.ts";
 import { Batch, type TelemetryEvent } from "../../src/kinds/telemetry.ts";
 import { startTelemetry } from "../../src/lifecycle/index.ts";
-import { reportStatus } from "../../src/modhost/index.ts";
+import { recordApp, reportNeed, reportStatus } from "../../src/modhost/index.ts";
 import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 
@@ -292,4 +292,67 @@ test("off and on again before the first pass: nothing logged before the owner's 
   await x.save("telemetry", "on");
   await x.pass();
   expect(kinds(x.r.events(), "connection.transition")).toHaveLength(0);
+});
+
+test("how an outage ended: by itself or by a person's sign-in, why, and how long; one still down has no end", async () => {
+  const w = await fresh();
+  await moduleRow(w, "slack", "official");
+  await connection(w, "slack", "slack");
+  await connection(w, "slack_user", "slack");
+  const x = exporter(w);
+  await x.pass();
+  const sent = () => kinds(x.r.events(), "connection.transition").flatMap((e) => (e.kind === "connection.transition" ? [[e.connection, e.scope, e.from, e.to, e.reason, e.by, e.how, e.signin, e.worked === false ? "never worked" : undefined, e.cause, e.down_s === null].filter((v) => v !== undefined)] : []));
+  await report(w, "slack", "connected");
+  // A vendor outage that passed, then a refused refresh that read as an outage first and that a person ended.
+  await report(w, "slack", "problem", { outage: true });
+  await report(w, "slack", "connected");
+  await report(w, "slack", "problem", { outage: true });
+  await report(w, "slack", "needs_connect", { reason: "refresh_refused" });
+  await report(w, "slack", "connected", { signin: { again: true } });
+  expect(sent()).toEqual([]);
+  await x.pass();
+  expect(sent()).toEqual([
+    ["slack", "connection", "connected", "problem", "unavailable", true],
+    ["slack", "connection", "problem", "connected", null, "itself", "check", "unavailable", false],
+    ["slack", "connection", "connected", "problem", "unavailable", true],
+    ["slack", "connection", "problem", "needs_connect", "refresh_refused", true],
+    ["slack", "connection", "needs_connect", "connected", null, "person", "again", "refresh_refused", false],
+  ]);
+  const before = sent().length;
+  await report(w, "slack_user", "connected");
+  // A sign-in over one that still worked is no outage; an agent's own app and one organization's sign-on leave the connection as it is.
+  await report(w, "slack", "connected", { signin: { again: true, cause: "scopes_added" } });
+  await w.core.store.tx((tx) => recordApp(tx, w.ws, "slack", "slack", { down: "app_outdated" }));
+  // The owner's new tokens say who mended it; only the module's word that it works ends it. Another module speaks for no app of Slack's.
+  await w.core.store.tx((tx) => recordApp(tx, w.ws, "slack", "slack", "reentered"));
+  await w.core.store.tx((tx) => recordApp(tx, w.ws, "acme", "slack", { down: "app_outdated" }));
+  await w.core.store.tx((tx) => recordApp(tx, w.ws, "slack", "slack", "up"));
+  await w.core.store.tx((tx) => reportNeed(tx, w.ws, "slack_user", "sso:acme", { label: "Acme merger", value: "authorize it" }));
+  await report(w, "slack_user", "needs_connect");
+  // One nobody ever signed in to is set-up, not a lost connection.
+  await connection(w, "slack_config", "slack");
+  await report(w, "slack_config", "problem", { reason: "module_down" });
+  await x.pass();
+  expect(sent().slice(before)).toEqual([
+    ["slack", "connection", "connected", "connected", null, "person", "again", "scopes_added", true],
+    ["slack", "app", "connected", "needs_connect", "app_outdated", true],
+    ["slack", "app", "needs_connect", "connected", null, "person", "again", "app_outdated", false],
+    ["slack-user", "need", "connected", "needs_connect", "sso_required", true],
+    ["slack-user", "connection", "connected", "needs_connect", "unauthorized", true],
+    ["slack-config", "connection", "connected", "problem", "module_down", "never worked", true],
+  ]);
+  // One account's lapse is not another account's: a sign-in of B neither ends nor explains A's.
+  const account = (body: object) =>
+    w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: `slack:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: "slack", module: "slack", status: "connected", scope: "account", ...body } }));
+  const then = sent().length;
+  await account({ account: "acme-a", expired: true, reason: "refresh_refused" });
+  await account({ account: "acme-b", expired: false, was: "connected", by: "person", signin: "again" });
+  await account({ account: "acme-a", expired: false, how: "call" });
+  await x.pass();
+  expect(sent().slice(then)).toEqual([
+    ["slack", "account", "connected", "needs_connect", "refresh_refused", true],
+    ["slack", "account", "connected", "connected", null, "person", "again", null, true],
+    ["slack", "account", "needs_connect", "connected", null, "itself", "call", "refresh_refused", false],
+  ]);
+  expect(x.r.bodies.join("")).not.toContain("cme");
 });

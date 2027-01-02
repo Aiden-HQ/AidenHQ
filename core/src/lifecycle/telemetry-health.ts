@@ -13,12 +13,13 @@ import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { log, onErrorReport, type ErrorReport, type WorkspaceId } from "../kinds/index.ts";
-import { Component, Errno, ErrorName, Frame, Hour, IngestFailure, LATENCY_BUCKETS_MS, type ListenEnd, SqlState, TableName, type UpdateBlock } from "../kinds/telemetry.ts";
+import { log, onErrorReport, onRefresh, type ErrorReport, type RefreshResult, type WorkspaceId } from "../kinds/index.ts";
+import { Component, Errno, ErrorName, Frame, Hour, IngestFailure, LATENCY_BUCKETS_MS, type ListenEnd, type RefreshRefusal, type ReviewRefusal, SqlState, TableName, type UpdateBlock } from "../kinds/telemetry.ts";
 import { observeSteps } from "../proc/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import { observeListenEnds } from "../sources/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { type Gap, kernelHeartbeat } from "../work/index.ts";
 import { observeUpdateBlocks } from "./updater-client.ts";
 
 /** The event-log kind each hour is written as (source `core`). */
@@ -40,9 +41,9 @@ const STATEMENT_MS = 10_000;
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const SHIPPED = /^(src|bin|modules|launcher|sdk)\//;
 
-type ErrorRow = { origin: "server" | "board"; component: z.infer<typeof Component>; name: z.infer<typeof ErrorName>; code: string | null; status: number | null; frames: string[]; fingerprint: string; count: number };
+type ErrorRow = { origin: "server" | "board"; component: z.infer<typeof Component>; name: z.infer<typeof ErrorName>; code: string | null; status: number | null; source?: string; frames: string[]; fingerprint: string; count: number };
 type Db = Pick<Tx, "query">;
-type Counted = { hour: number; errors: Map<string, ErrorRow>; steps: { count: number; overran: number; max: number; buckets: number[] }; lag: { max: number; buckets: number[] }; wake: number | null; listens: Map<string, { source: string; reason: ListenEnd; n: number }>; blocked: { to: string; reason: UpdateBlock } | null };
+type Counted = { hour: number; errors: Map<string, ErrorRow>; steps: { count: number; overran: number; max: number; buckets: number[] }; lag: { max: number; buckets: number[] }; wake: number | null; listens: Map<string, { source: string; reason: ListenEnd; n: number }>; refreshes: Map<string, { connection: string; ok: number; no_answer: number; refused: Partial<Record<RefreshRefusal, number>> }>; blocked: { to: string; reason: UpdateBlock; refused_as?: ReviewRefusal } | null };
 
 const hourOf = (ms: number) => Math.floor(ms / HOUR_MS) * HOUR_MS;
 const clamp = (n: number, hi: number) => Math.min(hi, Math.max(0, Math.round(n)));
@@ -125,8 +126,14 @@ function statusOf(e: unknown, depth = 2): number | null {
   return statusOf(e.cause, depth - 1);
 }
 
-// A status joins the hash only when there is one, so every fingerprint an install already sent stays the same.
-const fingerprintOf = (b: Omit<ErrorRow, "fingerprint" | "count">) => createHash("sha256").update([b.origin, b.component, b.name, b.code ?? "", ...(b.status === null ? [] : [`http ${b.status}`]), ...b.frames].join("\n")).digest("hex").slice(0, 16);
+/** The source an error (or a cause under it) was thrown for (runtime/sources.ts puts it on the error). */
+function sourceOf(e: unknown, depth = 2): string | null {
+  if (!(e instanceof Error) || depth < 0) return null;
+  return "source" in e && typeof e.source === "string" ? e.source : sourceOf(e.cause, depth - 1);
+}
+
+// A status or a source joins the hash only when there is one, so every fingerprint an install already sent stays the same.
+const fingerprintOf = (b: Omit<ErrorRow, "fingerprint" | "count">) => createHash("sha256").update([b.origin, b.component, b.name, b.code ?? "", ...(b.status === null ? [] : [`http ${b.status}`]), ...(b.source ? [`source ${b.source}`] : []), ...b.frames].join("\n")).digest("hex").slice(0, 16);
 
 /** The built web's script files (`assets/<file>.js`), read once: a Board frame naming any other file is not this release's. */
 function builtAssets(webDir: string): Set<string> {
@@ -138,7 +145,7 @@ function builtAssets(webDir: string): Set<string> {
 }
 
 /** A report as the contract carries it: the thrown value's top shipped frames, then the log call's own. */
-export function errorRow(r: ErrorReport, o: { root?: string; files: Set<string>; assets: Set<string> }): Omit<ErrorRow, "count"> {
+export function errorRow(r: ErrorReport, o: { root?: string; files: Set<string>; assets: Set<string>; officialSource?(source: string): string | null }): Omit<ErrorRow, "count"> {
   if (r.origin === "board") {
     const name = ErrorName.safeParse(r.name);
     // Each frame's file must be one this release built; its line and column are only numbers.
@@ -152,7 +159,8 @@ export function errorRow(r: ErrorReport, o: { root?: string; files: Set<string>;
   const site = framesOf(r.site.stack, root, o.files).find((f) => !f.startsWith("core/src/kinds/log.ts:"));
   const frames = [...new Set([...framesOf(e?.stack, root, o.files).slice(0, MAX_FRAMES - 1), ...(site ? [site] : [])])].slice(0, MAX_FRAMES);
   const c = Component.safeParse(r.component);
-  const b = { origin: "server" as const, component: c.success ? c.data : ("other" as const), name: nameOf(e), code: codeOf(e), status: statusOf(e), frames };
+  const source = sourceOf(e);
+  const b = { origin: "server" as const, component: c.success ? c.data : ("other" as const), name: nameOf(e), code: codeOf(e), status: statusOf(e), ...(source === null ? {} : { source: o.officialSource?.(source) ?? "custom" }), frames };
   return { ...b, fingerprint: fingerprintOf(b) };
 }
 
@@ -187,6 +195,8 @@ type Deps = {
   consent(): Promise<boolean>;
   /** The official module's shipped name for a source it declares; null for a local or third-party module's (sent as `custom`). */
   officialSource(source: string): string | null;
+  /** A connection's wire name when an official module ships it, else null. */
+  officialConnection(connection: string): string | null;
   /** The built web's folder (the Board's frames are checked against its files). */
   webDir: string;
   now?(): number;
@@ -209,7 +219,7 @@ export function startHealthTelemetry(d: Deps) {
     });
   };
   const boot = now();
-  const fresh = (at: number): Counted => ({ hour: hourOf(at), errors: new Map(), steps: { count: 0, overran: 0, max: 0, buckets: emptyBuckets() }, lag: { max: 0, buckets: emptyBuckets() }, wake: null, listens: new Map(), blocked: null });
+  const fresh = (at: number): Counted => ({ hour: hourOf(at), errors: new Map(), steps: { count: 0, overran: 0, max: 0, buckets: emptyBuckets() }, lag: { max: 0, buckets: emptyBuckets() }, wake: null, listens: new Map(), refreshes: new Map(), blocked: null });
   let cur = fresh(now());
   /** Hours that ended since the last tick, waiting to be closed into rows. */
   let ended: Counted[] = [];
@@ -241,7 +251,7 @@ export function startHealthTelemetry(d: Deps) {
   function count(r: ErrorReport) {
     const c0 = hourNow();
     if (!c0) return;
-    let b = errorRow(r, { ...(d.root ? { root: d.root } : {}), files, assets });
+    let b = errorRow(r, { ...(d.root ? { root: d.root } : {}), files, assets, officialSource: d.officialSource });
     if (r.origin === "board" && !b.frames.length) return;
     if (!c0.errors.has(b.fingerprint) && c0.errors.size >= MAX_FINGERPRINTS) {
       const o = { origin: b.origin, component: "other" as const, name: "other" as const, code: null, status: null, frames: [] };
@@ -271,9 +281,20 @@ export function startHealthTelemetry(d: Deps) {
     else c.listens.set(`${name}|${reason}`, { source: name, reason, n: 1 });
   }
 
-  function updateBlock(to: string, reason: UpdateBlock) {
+  function refreshed(connection: string, r: RefreshResult) {
     const c = hourNow();
-    if (c) c.blocked = { to, reason };
+    if (!c) return;
+    const name = d.officialConnection(connection) ?? "custom";
+    let row = c.refreshes.get(name);
+    if (!row) c.refreshes.set(name, (row = { connection: name, ok: 0, no_answer: 0, refused: {} }));
+    if (r === "no_answer") row.no_answer += 1;
+    else if ("ok" in r) row.ok += 1;
+    else row.refused[r.refused] = (row.refused[r.refused] ?? 0) + 1;
+  }
+
+  function updateBlock(to: string, reason: UpdateBlock, refusedAs?: ReviewRefusal) {
+    const c = hourNow();
+    if (c) c.blocked = { to, reason, ...(refusedAs ? { refused_as: refusedAs } : {}) };
   }
 
   // The event loop's lag: how late a 500 ms timer fires.
@@ -304,9 +325,11 @@ export function startHealthTelemetry(d: Deps) {
 
   async function feeds(db: Db, from: number, to: number) {
     const scopes = (await db.query(
-      `select source, count(*) filter (where state <> 'retired')::int as scopes,
-              extract(epoch from ($2::timestamptz - min(covered_to) filter (where state = 'live')))::float8 as age
-       from core.source_scopes where workspace_id = $1 group by source`,
+      // Due at the scheduler's own deadline: a paused or disconnected account owes no poll, nor does a source whose connection is down.
+      `select s.source, count(*) filter (where s.state <> 'retired')::int as scopes,
+              extract(epoch from ($2::timestamptz - min(greatest(s.next_at, a.paused_until)) filter (where s.state <> 'retired' and s.auth is null and s.next_at is not null and a.live and a.disconnected_at is null and greatest(s.next_at, a.paused_until) <= $2
+                and not exists (select 1 from core.source_schemas x join core.connections c on c.workspace_id = x.workspace_id and c.name = x.connection where x.workspace_id = s.workspace_id and x.source = s.source and c.status <> 'connected' and c.outage_since is null))))::float8 as late
+       from core.source_scopes s left join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account where s.workspace_id = $1 group by s.source`,
       [d.ws, new Date(to)],
     )).rows;
     const runs = (await db.query(
@@ -315,18 +338,18 @@ export function startHealthTelemetry(d: Deps) {
        from src_meta.ingest_run where workspace_id = $1 and finished_at >= $2 and finished_at < $3 group by source, failure`,
       [d.ws, new Date(from), new Date(to)],
     )).rows;
-    type F = { source: string; scopes: number; poll_age_s: number | null; finished: number; failed: Partial<Record<z.infer<typeof IngestFailure>, number>>; gaps: number };
+    type F = { source: string; scopes: number; poll_age_s: null; poll_late_s: number | null; finished: number; failed: Partial<Record<z.infer<typeof IngestFailure>, number>>; gaps: number };
     const out = new Map<string, F>();
     const feed = (source: string): F => {
       const name = d.officialSource(source) ?? "custom";
       let f = out.get(name);
-      if (!f) out.set(name, (f = { source: name, scopes: 0, poll_age_s: null, finished: 0, failed: {}, gaps: 0 }));
+      if (!f) out.set(name, (f = { source: name, scopes: 0, poll_age_s: null, poll_late_s: null, finished: 0, failed: {}, gaps: 0 }));
       return f;
     };
     for (const r of scopes) {
       const f = feed(String(r.source));
       f.scopes += Number(r.scopes);
-      if (r.age !== null && r.age !== undefined) f.poll_age_s = Math.max(f.poll_age_s ?? 0, clamp(Number(r.age), MAX_SECONDS));
+      if (r.late !== null && r.late !== undefined) f.poll_late_s = Math.max(f.poll_late_s ?? 0, clamp(Number(r.late), MAX_SECONDS));
     }
     for (const r of runs) {
       const f = feed(String(r.source));
@@ -359,9 +382,20 @@ export function startHealthTelemetry(d: Deps) {
     return Object.fromEntries(rows.map((r) => [String(r.outcome), Number(r.n)]));
   }
 
+  /** The host sleeps and the kernel's own gaps whose end the heartbeat recorded in the hour, each whole (`slept_s`, `down_s`). */
+  async function gaps(db: Db, from: number, to: number) {
+    const hb = await kernelHeartbeat(db, d.ws, new Date(to));
+    if (!hb) return {};
+    // Nothing from before the last consent boundary: a gap that began before it counts from there.
+    const cut = z.date().nullable().catch(null).parse((await db.query("select cut_at from core.telemetry where workspace_id = $1", [d.ws])).rows[0]?.cut_at);
+    const own = (g: Gap) => Math.max(0, Math.min(g.ms, cut ? g.at.getTime() - cut.getTime() : g.ms));
+    const sum = (gs: Gap[]) => clamp(gs.filter((g) => g.at.getTime() >= from && g.at.getTime() < to).reduce((ms, g) => ms + own(g), 0) / 1000, MAX_SECONDS);
+    return { slept_s: sum(hb.suspends), down_s: sum(hb.bootGaps) };
+  }
+
   /** The hour's liveness, as the contract's fields; the database part is left out when its read fails. */
   async function liveness(c: Counted, to: number) {
-    const db = await read(async (tx) => ({ dead_events: await dead(tx, c.hour), feeds: await feeds(tx, c.hour, to), ...(await sizes(tx)) })).catch((err: unknown) => {
+    const db = await read(async (tx) => ({ ...(await gaps(tx, c.hour, to)), dead_events: await dead(tx, c.hour), feeds: await feeds(tx, c.hour, to), ...(await sizes(tx)) })).catch((err: unknown) => {
       log("warn", "telemetry", "reading the hour's database health failed", err);
       return { dead_events: {}, feeds: [], db_bytes: null, largest_tables: [] };
     });
@@ -372,6 +406,7 @@ export function startHealthTelemetry(d: Deps) {
       loop_lag: { max_ms: clamp(c.lag.max, MAX_MS), buckets: c.lag.buckets },
       ...db,
       listen_ends: [...c.listens.values()].slice(0, 100),
+      refreshes: [...c.refreshes.values()].slice(0, 100),
       ...(c.blocked ? { update_blocked: c.blocked } : {}),
     };
   }
@@ -425,6 +460,7 @@ export function startHealthTelemetry(d: Deps) {
       onErrorReport(count);
       observeSteps(step);
       observeListenEnds(listenEnd);
+      onRefresh(refreshed);
       observeUpdateBlocks(updateBlock);
       lagAt = performance.now();
       lagTimer = setInterval(sampleLag, LAG_MS);
@@ -441,6 +477,7 @@ export function startHealthTelemetry(d: Deps) {
       onErrorReport(undefined);
       observeSteps(undefined);
       observeListenEnds(undefined);
+      onRefresh(undefined);
       observeUpdateBlocks(undefined);
       await ticking;
       if (!hourNow()) return;

@@ -6,7 +6,7 @@
 import { z } from "zod";
 import { read, type Logged } from "../events/index.ts";
 import { type WorkspaceId, log as kernelLog } from "../kinds/index.ts";
-import { type Batch, type Reason, type TelemetryEvent, type TelemetryHost, Status, backoffMs, chunk, contactEmail, eventId, send, validEvents, wireName, wireRelease } from "../kinds/telemetry.ts";
+import { type Batch, HealedBy, Reason, type TelemetryEvent, type TelemetryHost, Status, backoffMs, chunk, contactEmail, eventId, send, validEvents, wireName, wireRelease } from "../kinds/telemetry.ts";
 import { singleFlight } from "../proc/index.ts";
 import { hourAfter, hourly, recordMilestones } from "./telemetry-runs.ts";
 import { telemetryConsent, type SettingsView } from "../settings/index.ts";
@@ -74,13 +74,31 @@ const Row = z.object({
 });
 type Row = z.infer<typeof Row>;
 
-const ConnBody = z.object({ connection: z.string(), module: z.string(), status: Status, from: Status.optional(), reason: z.string().nullable().optional(), scope: z.enum(["connection", "account"]).optional(), expired: z.boolean().optional() });
+const ConnBody = z.object({ connection: z.string(), module: z.string(), status: Status, from: Status.optional(), reason: z.string().nullable().optional(), scope: z.enum(["connection", "account", "app"]).optional(), expired: z.boolean().optional(), was: Status.optional(), by: z.literal("person").optional(), signin: z.enum(["first", "again"]).optional(), cause: z.string().optional(), open: z.boolean().optional(), how: HealedBy.optional(), worked: z.boolean().optional(), account: z.string().optional(), need: z.object({ key: z.string(), reason: z.string(), open: z.boolean() }).optional() });
+type ConnBody = z.infer<typeof ConnBody>;
+/** What a logged row moved (the connection, one account, an agent's own app or one need): from what to what, and why. */
+type Status = z.infer<typeof Status>;
+type Move = { scope: "connection" | "account" | "app" | "need"; from: Status; to: Status; reason: Reason | null };
+function moveOf(b: ConnBody): Move | null {
+  const why = isReason(b.reason) ? b.reason : null;
+  // One part asked for the owner while the connection stays as it is: said as a connection that needs connecting.
+  const asks = (scope: Move["scope"], open: boolean, reason: Reason | null): Move => ({ scope, from: open ? "connected" : "needs_connect", to: open ? "needs_connect" : "connected", reason: open ? (reason ?? "unknown") : null });
+  if (b.scope === "account") return { ...asks("account", b.expired === true, why), ...(b.was ? { from: b.was } : {}) };
+  if (b.scope === "app") return b.open === undefined ? null : asks("app", b.open, why);
+  if (b.need) return asks("need", b.need.open, isReason(b.need.reason) ? b.need.reason : null);
+  // Never the Board's ingest, dismiss or skip marks, a lines-only write, or a row logged before transitions were recorded.
+  if (b.from === undefined || (b.from === b.status && !b.signin)) return null;
+  return { scope: "connection", from: b.from, to: b.status, reason: why };
+}
+/** Which account or need a row moved, to match an end with its start: read here only, never sent. */
+const partOf = (b: ConnBody) => b.need?.key ?? b.account ?? null;
 const ProblemBody = z.object({
   release: z.string(),
   tel: z.object({ check: z.enum(["module", "settings", "connection", "schedule", "runs"]), module: z.string(), subject: z.string().nullable(), run_end: z.enum(["failed", "harness_failed", "refused"]).nullable() }),
 });
-const REASONS = new Set<string>(["unauthorized", "unavailable", "timeout", "http_5xx", "http_429", "refresh_refused", "no_refresh_token", "parse_error", "owner", "app_changed", "module_refused", "unknown"]);
-const isReason = (r: unknown): r is Reason => typeof r === "string" && REASONS.has(r);
+const isReason = (r: unknown): r is Reason => Reason.safeParse(r).success;
+/** The reasons only a person's sign-in ends: among an outage's, the one that explains it best. */
+const SIGN_IN = new Set<Reason>(["unauthorized", "refresh_refused", "no_refresh_token", "module_refused", "app_changed", "release_changed", "scopes_added", "app_outdated"]);
 /** The writer each projected kind must come from: a module may append a declared kind of its own, never as these. */
 const WRITERS: Record<string, string> = { "connection.status": "connections", "upgrade.problem": "core", [BOARD_HEALTH]: "core", [HOUR_KIND]: "core" };
 const fromWriter = (e: Logged) => WRITERS[e.kind] === e.source && e.actor.kind === "system";
@@ -214,30 +232,46 @@ export function startTelemetry(d: Deps) {
   }
 
   /**
-   * Each recovery's downtime, from the transition that took that outage down (its first move out of connected since the last
-   * recovery), never from the last successful probe; unknown when that transition is not in the log or came before the last
-   * consent boundary (its start was never this install's to send). One read for the whole page.
+   * Each recovery's outage: its downtime, from the transition that took it down (its first move out of connected since the last
+   * recovery), never from the last successful probe, and its cause (the reason only a sign-in ends, when one came, else the last
+   * given; the owner's own disconnect only when nothing else was wrong). Neither is known when that transition is not in the log or
+   * came before the last consent boundary (its start was never this install's to send). One read for the whole page.
    */
-  async function downtimes(db: Db, recoveries: Logged[], cut: Date | null): Promise<Map<bigint, number | null>> {
-    const out = new Map<bigint, number | null>();
+  async function outages(db: Db, recoveries: Logged[], cut: Date | null): Promise<Map<bigint, { down: number | null; cause: Reason | null; worked: boolean }>> {
+    const out = new Map<bigint, { down: number | null; cause: Reason | null; worked: boolean }>();
     if (!recoveries.length) return out;
     const conns = [...new Set(recoveries.map((e) => ConnBody.parse(e.body).connection))];
     const last = recoveries.reduce((m, e) => (e.position > m ? e.position : m), 0n);
     const rows = (await rowsOf(
       db,
-      `select position, at, body->>'connection' as connection, body->>'from' as "from", body->>'status' as status from events.log
-        where workspace_id = $1 and kind = 'connection.status' and source = 'connections' and body ? 'from' and body->>'connection' = any($2) and position < $3 order by position`,
+      `select position, at, body from events.log
+        where workspace_id = $1 and kind = 'connection.status' and source = 'connections' and body->>'connection' = any($2) and position < $3 order by position`,
       [d.ws, conns, last.toString()],
-    )).map((r) => ({ position: z.coerce.bigint().parse(r.position), at: z.date().parse(r.at), connection: String(r.connection), from: String(r.from), status: String(r.status) }));
+    )).flatMap((r) => {
+      const b = ConnBody.safeParse(r.body);
+      const move = b.success ? moveOf(b.data) : null;
+      return b.success && move ? [{ position: z.coerce.bigint().parse(r.position), at: z.date().parse(r.at), connection: b.data.connection, part: partOf(b.data), move, worked: b.data.worked }] : [];
+    });
     for (const e of recoveries) {
-      const c = ConnBody.parse(e.body).connection;
+      const b = ConnBody.parse(e.body);
+      const scope = moveOf(b)?.scope;
+      const part = partOf(b);
+      // A row from before parts were logged does not say which account moved.
+      if ((scope === "account" || scope === "need") && part === null) continue;
       let start: Date | null = null;
+      let cause: Reason | null = null;
+      let worked = true;
       for (const r of rows) {
-        if (r.connection !== c || r.position >= e.position) continue;
-        if (r.status === "connected") start = null;
-        else if (r.from === "connected" && start === null) start = r.at;
+        if (r.connection !== b.connection || r.move.scope !== scope || r.part !== part || r.position >= e.position) continue;
+        if (r.move.to === "connected") [start, cause] = [null, null];
+        else {
+          if (r.move.from === "connected") [start, worked] = [start ?? r.at, r.worked !== false];
+          const why = r.move.reason;
+          if (start && why && !(cause && SIGN_IN.has(cause)) && !(cause && why === "owner")) cause = why;
+        }
       }
-      out.set(e.position, start && (!cut || start >= cut) ? seconds(e.at.getTime() - start.getTime()) : null);
+      const known = start && (!cut || start >= cut) ? start : null;
+      out.set(e.position, { down: known ? seconds(e.at.getTime() - known.getTime()) : null, cause: known ? cause : null, worked });
     }
     return out;
   }
@@ -249,9 +283,9 @@ export function startTelemetry(d: Deps) {
     const own = rows.filter(fromWriter);
     const recovered = own.filter((e) => {
       const b = ConnBody.safeParse(e.body);
-      return e.kind === "connection.status" && b.success && b.data.scope !== "account" && b.data.status === "connected" && (b.data.from === "problem" || b.data.from === "needs_connect");
+      return e.kind === "connection.status" && b.success && moveOf(b.data)?.to === "connected";
     });
-    const down = await downtimes(db, recovered, cut);
+    const ended = await outages(db, recovered, cut);
     const out: unknown[] = [];
     let lost = 0;
     for (const e of own) {
@@ -260,16 +294,16 @@ export function startTelemetry(d: Deps) {
       const release = at && at !== batchRelease ? { release: at } : {};
       if (e.kind === "connection.status") {
         const b = ConnBody.safeParse(e.body);
-        // Only the status writer's own transitions (and an account's lapse): never the Board's ingest, dismiss or skip marks,
-        // a lines-only write, or a row logged before transitions were recorded.
-        if (!b.success) continue;
-        if (b.data.scope === "account") {
-          // One account of the connection lapsed or came back; the connection's own row may stay connected. Never which account.
-          out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), scope: "account", from: b.data.expired ? "connected" : "needs_connect", to: b.data.expired ? "needs_connect" : "connected", reason: b.data.expired ? (isReason(b.data.reason) ? b.data.reason : "unknown") : null, down_s: null });
-          continue;
-        }
-        if (b.data.from === undefined || b.data.from === b.data.status) continue;
-        out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), scope: "connection", from: b.data.from, to: b.data.status, reason: isReason(b.data.reason) ? b.data.reason : null, down_s: down.get(e.position) ?? null });
+        const move = b.success ? moveOf(b.data) : null;
+        if (!b.success || !move) continue;
+        const was = ended.get(e.position);
+        // Who ended it is the action's own word: a need's end names nobody, and nor does a row from before it was logged.
+        const by = b.data.by ?? (b.data.how && "itself");
+        // A connection the owner disconnected to sign in again held one before: the log remembers what its row forgot.
+        const signin = b.data.signin && (was?.cause && was.worked ? "again" : b.data.signin);
+        const back = move.to === "connected" ? { ...(by ? { by } : {}), ...(signin ? { signin } : {}), ...(by === "itself" && b.data.how ? { how: b.data.how } : {}), cause: was?.cause ?? (isReason(b.data.cause) ? b.data.cause : null) }
+          : b.data.worked === undefined ? {} : { worked: b.data.worked };
+        out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), ...move, down_s: was?.down ?? null, ...back });
       } else if (e.kind === BOARD_HEALTH) {
         // Already counted from the catalogue when logged (telemetry-board.ts); its hour is the event's time.
         const b = BoardHealthBody.safeParse(e.body);

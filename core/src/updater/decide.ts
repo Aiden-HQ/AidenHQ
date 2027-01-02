@@ -113,7 +113,10 @@ const Run = z.object({
   stops: z.array(z.object({ name: z.string(), s: z.number(), code: z.number() })).optional(),
   /** A pre-stop failure that left app boxes down (the package step could not start them again): the host is not untouched. */
   appsStopped: z.boolean().optional(),
+  /** What the failed step's error says went wrong, when it says it (product telemetry's error class). */
+  cause: z.enum(["timeout", "network"]).optional(),
 });
+type Run = z.infer<typeof Run>;
 export const UpdaterState = z.discriminatedUnion("phase", [
   Run.extend({ phase: InFlight }),
   Run.extend({ phase: z.literal("good"), settled: z.boolean() }),
@@ -124,7 +127,7 @@ export type UpdaterState = z.infer<typeof UpdaterState>;
 
 /** `as`: the failure belongs to an earlier check, run late (the pull's dump-space check is preflight's): never a pull failure.
  * `appsStopped`: the package step failed to start back app boxes it stopped, so the failure is not a harmless pre-stop one. */
-export type StepResult = { ok: true; dumpDue?: boolean; restart?: boolean; routeHop?: string | null } | { ok: false; why: string; as?: "preflight"; appsStopped?: true };
+export type StepResult = { ok: true; dumpDue?: boolean; restart?: boolean; routeHop?: string | null } | { ok: false; why: string; as?: "preflight"; appsStopped?: true; cause?: Run["cause"] };
 
 /** Done: nothing is left to run for this state. */
 export const settled = (s: UpdaterState): boolean => (s.phase === "good" ? s.settled : Failure.safeParse(s.phase).success);
@@ -237,7 +240,8 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
     const to = s.force && (s.phase === "started" || s.phase === "prepared") ? "failed" : (PHASES[s.phase].onFail ?? "failed");
     const at = r.as ?? s.phase;
     const why = s.why ? `${s.why}; then ${at} failed: ${r.why}` : `${at}: ${r.why}`;
-    const stopped = r.appsStopped ? { appsStopped: true } : {};
+    const cause = s.cause ?? r.cause;
+    const stopped = { ...(r.appsStopped ? { appsStopped: true } : {}), ...(cause ? { cause } : {}) };
     return to === "rollback" || to === "reverting" ? { ...s, phase: to, why, ...stopped } : { ...s, phase: to, why, last: at, ...stopped };
   }
   if (s.phase === "verified" && r.restart) return { ...s, replaced: true };

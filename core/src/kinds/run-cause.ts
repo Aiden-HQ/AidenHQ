@@ -9,9 +9,12 @@ const OWN_CAUSE: Record<string, RunCause> = {
   listener_unreachable: "tools_unreachable",
   timeout: "timeout",
   signed_out: "model_auth",
+  tool_loop: "stalled",
 };
 /** End codes that say only that the run stopped: the model gateway's last answer for the attempt tells why. */
 const VAGUE = new Set(["failed", "provider", "no_progress", "harness_failed", "fault", "error", "engine_retries", "no_reply", "no_call", "text_as_call"]);
+/** The model answered, but with nothing a run can use. */
+const UNUSABLE = new Set(["no_reply", "no_call", "text_as_call"]);
 const NOT_A_FAILURE = new Set(["done", "superseded"]);
 /** End codes that are the owner's settings (an agent turned off, a limit) or the run being replaced, not something that went wrong. */
 export const NOT_A_DEFECT: ReadonlySet<string> = new Set(["superseded", "spend_limit", "task_limit", "paused", "stale_authority", "agent_off", "request_limit"]);
@@ -22,6 +25,7 @@ export const RUN_CAUSE_SAYS: Record<RunCause, string> = {
   model_credit: "your AI model account is out of credit",
   model_rate: "the AI model service is at its limit right now",
   model_error: "the AI model service had a problem",
+  model_output: "the AI model's answer could not be used",
   spend_limit: "your spend limit was reached",
   box_start: "its workspace did not start",
   tools_unreachable: "its tools did not answer",
@@ -63,6 +67,7 @@ export function runCause(code: string | null, state: string, lastCall: { outcome
     if (end === "provider") return "model_error";
     if (end === "no_progress") return "stalled";
     if (end === "harness_failed" || end === "fault") return "harness_exit";
+    if (UNUSABLE.has(end)) return "model_output";
   }
   return "other";
 }

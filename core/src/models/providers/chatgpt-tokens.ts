@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Log, SaveSecretPort } from "../types.ts";
-import { errText } from "../../kinds/index.ts";
+import { errText, reportRefresh } from "../../kinds/index.ts";
+import { RefreshRefusal } from "../../kinds/telemetry.ts";
 
 export const TOKENS = "chatgpt_tokens";
 const ISSUER = "https://auth.openai.com";
@@ -151,6 +152,7 @@ export function createRefresher(o: TokenPorts): (stale: string) => Promise<Token
       body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: CLIENT_ID }),
       signal: AbortSignal.timeout(30_000),
     }).catch((e: unknown) => {
+      reportRefresh("chatgpt", "no_answer");
       throw new RefreshError(false, `OpenAI unreachable (${errText(e)})`);
     });
     const j: unknown = await r.json().catch(() => ({}));
@@ -161,7 +163,10 @@ export function createRefresher(o: TokenPorts): (stale: string) => Promise<Token
       return now;
     }
     // The token endpoint's rate limit: the refresh token is still good.
-    if (r.status === 429) throw new RefreshError(false, "OpenAI is rate-limiting token refreshes");
+    if (r.status === 429) {
+      reportRefresh("chatgpt", "no_answer");
+      throw new RefreshError(false, "OpenAI is rate-limiting token refreshes");
+    }
     const next = r.ok ? tokenSet(j, o.now(), t) : undefined;
     if (!next) {
       const f = RefreshFailure.safeParse(j);
@@ -172,9 +177,11 @@ export function createRefresher(o: TokenPorts): (stale: string) => Promise<Token
       // A 401 or 403 that names no error is not the endpoint's word on this login (a proxy, a firewall page).
       if (code || (said && (r.status === 401 || r.status === 403))) {
         await write(o.store, { ...t, revoked: true, access_token: "", refresh_token: "" });
+        reportRefresh("chatgpt", { refused: RefreshRefusal.safeParse(code).data ?? "other" });
         o.log("chatgpt login ended", { code: code || r.status });
         throw new RefreshError(true, `the ChatGPT login ended (${code || r.status})`);
       }
+      reportRefresh("chatgpt", "no_answer");
       throw new RefreshError(false, `the token refresh answered ${r.status}`);
     }
     // The new token must name its own workspace and member, and they must be this login's; otherwise nothing is saved.
@@ -182,6 +189,7 @@ export function createRefresher(o: TokenPorts): (stale: string) => Promise<Token
     const sub = str(claims(next.access_token)["sub"]);
     if (!own || !sub || own !== t.account_id || !same(next, t)) throw new AccountChanged("the ChatGPT refresh answered for another account");
     await write(o.store, next);
+    reportRefresh("chatgpt", { ok: true });
     return next;
   };
   return (stale) => {
