@@ -1,5 +1,5 @@
-// The one image-retention policy: an unused image not named by the current or previous release and not carrying
-// `aidenhq.keep` goes once it is older than the caller's window. The reserve prune, the 4-hourly reclaim and the disk alert's
+// The one image-retention policy: an unused image not named by the current or previous release and not built for an app
+// goes once it is older than the caller's window. The reserve prune, the 4-hourly reclaim and the disk alert's
 // tight reclaim all use it, under the updater lock an upgrade's pulls hold, so a rollback target one path keeps is never
 // removed by another and a freshly pulled image is never pruned mid-upgrade. The launcher's own pulls are not under that lock:
 // it publishes a marker while an image has no container yet, and each removal runs under the lock those markers are written
@@ -13,18 +13,22 @@ import { Busy, holdLock } from "./state.ts";
 type Result = { code: number; out: string; err: string };
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
-/** The label core/image/Dockerfile and the launcher's build images carry: a rollback target, never pruned. */
-const KEEP_LABEL = "aidenhq.keep";
+/** The label the launcher's app builds carry (core/launcher/appbuild.ts): an app's image exists only on this host. */
+const APP_LABEL = "aidenhq.app-image";
 /** The whole sweep's budget, as the `docker image prune` it replaced had: it runs under the updater lock. */
 const SWEEP_MS = 10 * 60_000;
 /** How long a removal waits for the launcher's marker lock: it holds it only while it publishes one. */
 const LOCK_WAIT_MS = 2_000;
 const LOCK_STEP_MS = 20;
-// Docker refuses an image a container still uses, or one tagged in several repositories (it would have to be forced): kept, and
-// not a failure. Removal goes by id only, so a tag moved to a fresh image since the listing is never touched.
-const IN_USE = /conflict|is being used|in use by|image is referenced|must be forced|referenced in multiple repositories/i;
+// Docker's refusals for an image a container or a child image still uses: kept, and not a failure.
+const IN_USE = /being used|is using|in use by|dependent child/i;
+// Its refusal of an id that has several references, used or not.
+const SEVERAL = /referenced in multiple repositories/i;
 
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
+const Refs = z.object({ tags: z.array(z.string()).nullable(), digests: z.array(z.string()).nullable() });
+/** The repository of a `repo@digest` or `repo:tag` reference. */
+const repoOf = (ref: string) => (ref.includes("@") ? ref.slice(0, ref.indexOf("@")) : ref.slice(0, ref.lastIndexOf(":")));
 const Inspected = z.object({ labels: z.record(z.string(), z.string()).nullable(), created: z.string(), tagged: z.string().nullable().optional() });
 /** Every sweep spares an image pulled, built or tagged on this host within this window: the launcher pulls an app's images
  * before it creates their containers, outside the updater lock, and an image in that gap is in use by nothing yet. */
@@ -62,8 +66,8 @@ function preparing(dir: string): boolean {
 }
 
 /**
- * Every unused image none of whose references is in `keep`, not labelled `aidenhq.keep`, and older than `minAgeMs` (at least
- * FRESH_MS, from its build or its last pull or tag here, whichever is later) goes, by id and never forced. An image whose labels or age cannot
+ * Every unused image none of whose id and digests is in `keep`, not an app's build, and older than `minAgeMs` (at least
+ * FRESH_MS, from its build or its last pull or tag here, whichever is later) goes, never forced. An image whose labels or age cannot
  * be read stays, and Docker itself keeps one a container still uses. A listing that failed comes back as `listing`; other
  * failures (and running out of time) as `problems`, so each caller reports them in its own terms.
  */
@@ -82,10 +86,23 @@ export async function pruneUnusedImages(run: Run, keep: ReadonlySet<string>, o: 
     byId.set(row.ID, [...(byId.get(row.ID) ?? []), row]);
   }
   let removed = 0;
+  // By id first: Docker keeps an image a container uses without touching its names. One with several references it refuses even
+  // unused, so those are read again under the same lock and removed: a digest reference names this content whatever moves since,
+  // and takes its repository's tags of this image with it.
+  const drop = async (id: string): Promise<Result> => {
+    const byId = await run(["docker", "image", "rm", id], { timeoutMs: left() });
+    if (byId.code === 0 || !SEVERAL.test(byId.err)) return byId;
+    const read = await run(["docker", "image", "inspect", "--format", '{"tags":{{json .RepoTags}},"digests":{{json .RepoDigests}}}', id], { timeoutMs: left() });
+    if (read.code !== 0) return read;
+    const refs = Refs.parse(JSON.parse(read.out.trim()));
+    const digests = refs.digests ?? [];
+    const pinned = new Set(digests.map(repoOf));
+    return run(["docker", "image", "rm", ...digests, ...(refs.tags ?? []).filter((t) => !pinned.has(repoOf(t)))], { timeoutMs: left() });
+  };
   // A removal runs under the launcher's lock and only with no marker: either it goes before the launch publishes one (and the
   // pull fetches it again), or the launch's marker is here and the rest waits for the next sweep.
   const remove = async (id: string): Promise<Result | null> => {
-    if (!o.preparing) return run(["docker", "image", "rm", id], { timeoutMs: left() });
+    if (!o.preparing) return drop(id);
     for (const stop = performance.now() + LOCK_WAIT_MS; performance.now() < stop; await Bun.sleep(LOCK_STEP_MS)) {
       let lock: { release(): void };
       try {
@@ -96,7 +113,7 @@ export async function pruneUnusedImages(run: Run, keep: ReadonlySet<string>, o: 
       }
       try {
         if (preparing(o.preparing.dir)) return null;
-        return await run(["docker", "image", "rm", id], { timeoutMs: left() });
+        return await drop(id);
       } finally {
         lock.release();
       }
@@ -105,8 +122,9 @@ export async function pruneUnusedImages(run: Run, keep: ReadonlySet<string>, o: 
   };
   for (const [id, rows] of byId) {
     if (clock() >= end) break;
-    // Any reference to a release digest keeps the whole image.
-    if (rows.some((r) => keep.has(r.Digest))) continue;
+    // Any reference to a release digest keeps the whole image; so does its id, which is the digest a dev build's manifest
+    // names and no registry can give back.
+    if (keep.has(id) || rows.some((r) => keep.has(r.Digest))) continue;
     const inspected = await run(["docker", "image", "inspect", "--format", '{"labels":{{json .Config.Labels}},"created":{{json .Created}},"tagged":{{json .Metadata.LastTagTime}}}', id], { timeoutMs: left() });
     if (inspected.code !== 0) {
       if (clock() >= end) break;
@@ -119,7 +137,7 @@ export async function pruneUnusedImages(run: Run, keep: ReadonlySet<string>, o: 
       continue;
     }
     // Kept when the label's key exists, whatever its value, or while it is younger than the window.
-    if (info.labels && KEEP_LABEL in info.labels) continue;
+    if (info.labels && APP_LABEL in info.labels) continue;
     // Its age is from the later of its build and its last pull or tag here (a zero time reads as never): an old image pulled a
     // minute ago is fresh.
     const tagged = info.tagged ? Date.parse(info.tagged) : Number.NaN;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { log } from "../../src/kinds/index.ts";
+import { steps } from "../../src/proc/index.ts";
 
 // The kernel's one log call: `component: message`, secrets masked in the message and in string and error fields.
 test("a log line keeps its component prefix and masks a credential in its message, a string field and an error", () => {
@@ -54,4 +55,25 @@ test("a logged error's message is cut, however long", () => {
   assert.ok(String(seen[0]?.[1]).length <= 4000);
   assert.match(String(seen[0]?.[1]), /\n {4}at /);
   assert.equal(String(seen[1]?.[1]).length, 2000);
+});
+
+// Steps run every second: a line for each quick success would crowd everything else out of the journal.
+test("a step is logged only when it is slow or fails", async () => {
+  const said: string[] = [];
+  const was = { info: console.info, warn: console.warn, now: performance.now };
+  console.info = console.warn = (line: unknown) => void said.push(String(line));
+  let clock = 0;
+  performance.now = () => clock;
+  try {
+    const step = steps("t");
+    await step("quick", 60_000, async () => void (clock += 999));
+    await step("slow", 60_000, async () => void (clock += 1_000));
+    await step("broken", 60_000, async () => {
+      throw new Error("no");
+    });
+  } finally {
+    Object.assign(console, { info: was.info, warn: was.warn });
+    performance.now = was.now;
+  }
+  assert.deepEqual(said.map((l) => JSON.parse(l)).map((l) => [l.step, l.outcome]), [["slow", "ok"], ["broken", "failed"]]);
 });

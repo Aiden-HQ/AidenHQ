@@ -26,10 +26,14 @@ function world(o: { fail?: string[]; images?: Image[]; keep?: string[]; data?: s
       if (argv.includes("ls")) return { code: 0, out: (o.images ?? []).flatMap((i) => (i.tags ?? ["<none>:<none>"]).map((t) => JSON.stringify({ ID: i.id, Digest: i.digest, Repository: t.split(":")[0], Tag: t.split(":")[1] }))).join("\n"), err: "" };
       if (argv.includes("inspect")) {
         const img = o.images?.find((x) => x.id === argv.at(-1));
+        // A digest reference per repository the image is tagged in, as Docker's containerd store reports them.
+        if (img && argv.some((a) => a.includes(".RepoDigests"))) return { code: 0, out: JSON.stringify({ tags: img.tags ?? [], digests: [...new Set((img.tags ?? []).map((t) => `${t.split(":")[0]}@${img.digest}`))] }), err: "" };
         return img ? { code: 0, out: JSON.stringify({ labels: img.labels ?? null, created: img.created ?? ago(100), tagged: img.tagged ?? "0001-01-01T00:00:00Z" }), err: "" } : { code: 1, out: "", err: "no such image" };
       }
       if (argv.includes("rm")) {
-        const bad = o.images?.find((x) => x.rmErr && (argv.includes(x.id) || (x.tags ?? []).some((t) => argv.includes(t))));
+        // Docker refuses an id with several references, used or not.
+        if (o.images?.some((x) => x.id === argv.at(-1) && (x.tags?.length ?? 0) > 1 && !x.rmErr?.includes("being used"))) return { code: 1, out: "", err: "Error response from daemon: conflict: unable to delete (must be forced) - image is referenced in multiple repositories" };
+        const bad = o.images?.find((x) => x.rmErr && (argv.includes(x.id) || (x.tags ?? []).some((t) => argv.includes(t) || argv.includes(`${t.split(":")[0]}@${x.digest}`))));
         return bad ? { code: 1, out: "", err: bad.rmErr ?? "" } : { code: 0, out: "", err: "" };
       }
     }
@@ -65,19 +69,22 @@ test("each level of the ladder removes unused images but the release ones, and a
   expect(await ran("reserve")).toEqual({ images: ["img-100h", "img-10h"], cache: ["--filter until=168h", "--max-used-space 20GB"], problems: [] });
 });
 
-test("the current and previous releases' images and aidenhq.keep ones stay, whatever their age, and no volume is ever pruned", async () => {
+test("the current and previous releases' images and app-built ones stay, whatever their age, and no volume is ever pruned", async () => {
   const w = world({
     keep: ["sha256:current", "sha256:previous"],
     images: [
       { id: "img-current", digest: "sha256:current" },
       // The previous release's images were built long before the upgrade: a rollback still needs them.
       { id: "img-previous", digest: "sha256:previous", created: ago(24 * 30) },
-      { id: "img-keep", digest: "sha256:app", labels: { "aidenhq.keep": "1" } },
-      { id: "img-unused", digest: "sha256:unused" },
+      // A dev build's image exists only here: its id is the digest the manifest names.
+      { id: "sha256:current", digest: "<none>" },
+      { id: "img-app", digest: "sha256:app", labels: { "aidenhq.app-image": "shop" } },
+      // An earlier release's computer image, still carrying the label it was built with.
+      { id: "img-computer", digest: "sha256:computer", labels: { "aidenhq.keep": "true" } },
     ],
   });
   expect(await w.run()).toEqual([]);
-  expect(removed(w.order())).toEqual(["img-unused"]);
+  expect(removed(w.order())).toEqual(["img-computer"]);
   expect(w.order().some((c) => c.includes("image prune"))).toBe(false);
   expectNothingForced(w.order());
 });
@@ -89,19 +96,19 @@ test("a failed step is told with its cause and the others still run", async () =
   expect(problems).toContain("pruning the week's unused build cache failed (1): daemon busy");
 });
 
-test("images go by id; one a container uses or one tagged twice stays quietly, and any other removal failure is told", async () => {
+test("images go by id, one with several references by each; one a container uses stays quietly, and any other refusal is told", async () => {
   const w = world({
     images: [
-      { id: "img-tags", digest: "sha256:t", tags: ["app:a", "app:b"], rmErr: "Error: conflict: unable to delete img-tags (must be forced) - image is referenced in multiple repositories" },
+      { id: "img-tags", digest: "sha256:t", tags: ["app:a", "app:b", "other:c"] },
       { id: "img-free", digest: "sha256:f" },
-      { id: "img-used", digest: "sha256:u", rmErr: "Error response from daemon: conflict: unable to remove repository reference" },
+      { id: "img-used", digest: "sha256:u", tags: ["u:a", "u:b"], rmErr: "Error response from daemon: conflict: unable to delete (must be forced) - image is being used by stopped container 0a1b" },
+      { id: "img-stuck", digest: "sha256:s", tags: ["s:a", "s:b"], rmErr: "Error response from daemon: conflict: unable to delete (must be forced) - image is referenced in multiple repositories" },
       { id: "img-broken", digest: "sha256:x", rmErr: "Error: storage driver failed" },
     ],
   });
-  const problems = (await w.run()).join(" ");
-  expect(removed(w.order())).toEqual(["img-tags", "img-free", "img-used", "img-broken"]);
-  expect(problems).toContain("storage driver failed");
-  expect(problems).not.toContain("conflict");
+  const problems = await w.run();
+  expect(removed(w.order())).toEqual(["img-tags", "app@sha256:t other@sha256:t", "img-free", "img-used", "img-stuck", "s@sha256:s", "img-broken"]);
+  expect(problems.filter((p) => p.startsWith("removing image"))).toEqual([expect.stringContaining("img-stuck"), expect.stringContaining("storage driver failed")]);
 });
 
 test("an image a launch pulled and no container names yet is kept until its marker goes", async () => {
@@ -204,7 +211,7 @@ test("the filter: only a one-off stopped over a day and owned by nobody goes, an
   expect(w.removedBoxes()).toEqual(["old"]);
 });
 
-test("the tight sweep takes a one-off stopped a minute ago but keeps owned and running ones, release and aidenhq.keep images, and one a launch just pulled", async () => {
+test("the tight sweep takes a one-off stopped a minute ago but keeps owned and running ones, release and app-built images, and one a launch just pulled", async () => {
   const w = rungWorld(
     [
       { id: "young", finishedAt: new Date(Date.now() - 60_000).toISOString(), labels: oneoff },
@@ -213,7 +220,7 @@ test("the tight sweep takes a one-off stopped a minute ago but keeps owned and r
     ],
     [
       { id: "img-current", digest: CURRENT },
-      { id: "img-keep", digest: "sha256:app", labels: { "aidenhq.keep": "1" } },
+      { id: "img-app", digest: "sha256:app", labels: { "aidenhq.app-image": "shop" } },
       { id: "img-unused", digest: "sha256:unused" },
       // Built months ago, pulled by the launcher a minute ago for an app it is about to start: in use by nothing yet, and kept.
       { id: "img-pulled", digest: "sha256:pulled", created: hoursAgo(24 * 90), tagged: hoursAgo(0.02) },

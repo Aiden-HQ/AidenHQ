@@ -252,9 +252,10 @@ function summaryOf(answer: string): { summary: string; tags: string[] } {
   return { summary: body.summary.slice(0, 600), tags: (body.tags ?? []).map((t) => t.trim().toLowerCase().slice(0, 40)).filter(Boolean).slice(0, 8) };
 }
 
-// The rows a summary is owed for: their text changed since the last one, and no backoff holds them.
+// The rows a summary is owed for: their text changed since the last one, and no backoff holds them. The first test is
+// `task_search_summary_owed`'s indexed expression, word for word.
 const summaryDue: DueRows = (bind) => `select s.workspace_id, s.task_id, s.base_hash, s.summary_tries from core.task_search s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
-     where (s.base_hash is null or s.base_hash is distinct from s.summary_of) and (s.summary_after is null or s.summary_after <= now())
+     where not coalesce(s.base_hash = s.summary_of, false) and (s.summary_after is null or s.summary_after <= now())
        and (${OPEN_TASK("t")} or t.closed_at > now() - make_interval(days => ${bind(SUMMARY_DAYS)}))
      order by s.updated_at limit ${bind(SUMMARY_BATCH)}`;
 // Summarises them, then rebuilds each row so the summary joins its document; a failed try backs off, and a row behind its task is rebuilt first so no row heads the queue for good.

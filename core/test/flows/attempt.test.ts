@@ -691,7 +691,7 @@ test("an explicit reopen clears the one-run close marker, so the next finished r
   expect(runs).toBe(2);
 });
 
-test("a wedged earlier step never holds a due routine: its lane files and starts it, and steps record their duration", async () => {
+test("a wedged earlier step never holds a due routine: its lane files and starts it", async () => {
   w = await world();
   const a = await w.agent("a");
   // An hour on, so the world's own scheduler (on the real clock) never sees this slot as due.
@@ -723,19 +723,6 @@ test("a wedged earlier step never holds a due routine: its lane files and starts
   };
   await lock.query("begin");
   await lock.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for update", [w.ws, held]);
-  const said: string[] = [];
-  const record = (...args: unknown[]) => void said.push(args.map(String).join(" "));
-  const info = spyOn(console, "info").mockImplementation(record);
-  const warn = spyOn(console, "warn").mockImplementation(record);
-  const stepRecords = () =>
-    said.flatMap((line) => {
-      try {
-        const p = z.object({ msg: z.string(), step: z.string().optional(), ms: z.number().optional(), outcome: z.string().optional() }).safeParse(JSON.parse(line));
-        return p.success && p.data.msg === "scheduler step" ? [p.data] : [];
-      } catch {
-        return [];
-      }
-    });
   const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false }, { clock: dueClock(w.core.store.pool, { tickMs: 100 }) });
   try {
     const run = await until(
@@ -750,17 +737,12 @@ test("a wedged earlier step never holds a due routine: its lane files and starts
       5_000,
     );
     expect(run).toBeDefined();
-    // The schedule lane recorded its own duration while the lane ahead of it was still wedged on the row lock.
-    const recorded = await until("the schedules step's duration", async () => stepRecords().find((r) => r.step === "schedules" && r.outcome === "ok"), 5_000);
-    expect(recorded.ms).toEqual(expect.any(Number));
     // Release the earlier step; a further pass files nothing more.
     await release();
     await s.pass();
     expect(await w.q("select 1 from core.tasks where title = 'due'")).toHaveLength(1);
     expect(await w.q("select 1 from core.inputs where key like $1", [`schedule:${schedule.id}:%`])).toHaveLength(1);
   } finally {
-    info.mockRestore();
-    warn.mockRestore();
     await release();
     await s.close();
   }
