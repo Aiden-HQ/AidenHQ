@@ -57,10 +57,10 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     connect: (ws, id) => (id === "chatgpt" ? chatgpt.connect(ws) : claude.connect(ws)),
     test,
     async recheck(ws, id, now) {
-      const wait = waits.get(id) ?? { tries: 0, next: 0 };
-      if (wait.next > now) return;
       const { rows } = await d.store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status in ('needs_connect', 'problem') and last_ok_at is not null", [ws, id]);
       if (!rows.length) return void waits.delete(id);
+      const wait = waits.get(id) ?? { tries: 0, next: 0 };
+      if (wait.next > now) return;
       waits.set(id, { tries: wait.tries + 1, next: now + backoff(wait.tries, { firstMs: 60_000, maxMs: 30 * 60_000 }) });
       await test(ws, id);
     },
