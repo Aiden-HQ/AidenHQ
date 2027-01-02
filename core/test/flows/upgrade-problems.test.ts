@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { argsDigest } from "@aidenhq/core-sdk";
 import { append, fileDeploySettled, pagedSince, recordNotice } from "../../src/events/index.ts";
+import { WriteId } from "../../src/kinds/index.ts";
 import { ownerNotice, upgradeProblems } from "../../src/lifecycle/index.ts";
 import { world, type World } from "../fixture.ts";
 import type { HostWorld } from "../modhost-world.ts";
@@ -288,6 +289,58 @@ async function recordProblem(g: GithubWorld, fingerprint: string, title: string,
 
 const refusedDispositions = async (h: HostWorld): Promise<unknown[]> => h.q("select why from core.dispositions where outcome = 'refused'");
 const deadEvents = async (h: HostWorld): Promise<unknown[]> => (await h.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).dead_events.items;
+
+test("a resumed product-issue reopen is reauthorized before sending", async () => {
+  const g = await githubWorld();
+  close = g.close;
+  const h = g.h;
+  await deployed(g);
+  const fingerprint = "product-bug:upgrade-resume-auth";
+  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, closed_at: "2026-12-15T12:00:00Z", body: `Earlier report.\n\n${fingerprint}` };
+  const comments: string[] = [];
+  let commentsVisible = false;
+  let patches = 0;
+  let applied = 0;
+  g.vendor.state.answer = (r) => {
+    const path = r.path.split("?")[0] ?? "";
+    if (path === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (path === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: true } } } } };
+    if (r.method === "POST" && path === "/repos/upstream-org/product/issues/41/comments") {
+      const body = JSON.parse(String(r.body)) as { body?: string };
+      comments.push(String(body.body ?? ""));
+      return { status: 201, body: { id: 1, html_url: `${issue.html_url}#issuecomment-1` } };
+    }
+    if (r.method === "PATCH" && path === "/repos/upstream-org/product/issues/41") {
+      patches++;
+      if (patches === 1) return { status: 422, body: { message: "Validation Failed" } };
+      issue.state = "open";
+      issue.state_reason = "reopened";
+      applied++;
+      return { status: 200, body: issue };
+    }
+    if (path === "/repos/upstream-org/product/issues/41") return { status: 200, body: issue };
+    if (path === "/repos/upstream-org/product/issues/41/comments") return { status: 200, body: commentsVisible ? comments.map((body, i) => ({ id: i + 1, body, created_at: "2026-12-16T19:00:00Z" })) : [] };
+    return { status: 404, body: {} };
+  };
+  await recordProblem(g, fingerprint, "Upgrade: resume auth", `upgrade.problem:test:${fingerprint}`);
+  await until("the partial delivery to stay unknown", async () => {
+    const rows = await h.q("select id, state from core.writes where tool = 'github_product_issue'");
+    return patches === 1 && rows.length === 1 && rows[0]?.state === "unknown" ? rows : undefined;
+  }, 20_000);
+  const id = WriteId.parse(String((await h.q("select id from core.writes where tool = 'github_product_issue'"))[0]?.id));
+  const grant = (await h.db.owner.pool.query("select g.workspace_id, g.agent_id, g.connection, g.tool from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where a.key = 'flow-churn' and g.connection = 'github' and g.tool = 'github_product_issue'")).rows[0];
+  expect(grant).toBeDefined();
+  commentsVisible = true;
+  await h.db.owner.pool.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = $4", [grant!.workspace_id, grant!.agent_id, grant!.connection, grant!.tool]);
+  expect(await h.core.writes.proveUnknown(h.ws, id)).toBe("unknown");
+  expect(patches).toBe(1);
+  expect(issue.state).toBe("closed");
+  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4)", [grant!.workspace_id, grant!.agent_id, grant!.connection, grant!.tool]);
+  expect(await h.core.writes.proveUnknown(h.ws, id)).toBe("delivered");
+  expect(patches).toBe(2);
+  expect(applied).toBe(1);
+  expect(issue.state).toBe("open");
+}, 90_000);
 
 test("retry-pending upgrade problems stay out of the owner fallback and terminal failures name their cause", async () => {
   const w = await world();
