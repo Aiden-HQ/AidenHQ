@@ -199,15 +199,28 @@ export async function startChat(w: W, agent: AgentId, by: Actor, first: string, 
   const task = await createTask(w, { title: cutTitle(line), assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, ...(claim ? { effect: { key: claim.key, item: claim.item } } : {}) });
   if (claim) {
     const stored = z.string().optional().parse((await w.tx.query("select work_item from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, claim.key])).rows[0]?.work_item);
-    // A request started before payload fingerprints stored its request key there: an empty-files replay keeps returning it.
+    // A request started before payload fingerprints stored its request key instead: adopt the fingerprint only when
+    // the replay matches the chat and first message it already made.
     if (stored !== claim.item) {
       if (stored !== claim.key || files.length) return refuse("duplicate", "this request id already sent a different chat message");
+      const prior = z.object({ agent: z.string().nullable(), body: z.string().nullable() }).parse(
+        (await w.tx.query(
+          `select t.chat_agent as agent, coalesce(c.body, (select b.body from core.comments b
+               where b.workspace_id = t.workspace_id and b.task_id = t.id and b.kind = 'comment' order by b.at, b.id limit 1)) as body
+             from core.tasks t
+             left join core.effects f on f.workspace_id = t.workspace_id and f.effect_key = $2
+             left join core.comments c on c.workspace_id = t.workspace_id and c.id::text = f.ref_id
+            where t.workspace_id = $1 and t.id = $3`,
+          [w.ws, `${claim.key}:first`, task],
+        )).rows[0],
+      );
+      if (prior.agent !== agent || (prior.body !== first && prior.body !== maskOwnerText(first))) return refuse("duplicate", "this request id already sent a different chat message");
       await w.tx.query("update core.effects set work_item = $3 where workspace_id = $1 and effect_key = $2", [w.ws, claim.key, claim.item]);
     }
   }
   if (files.length) {
     if (claim) await attachOnce(w, task, files, { key: `${claim.key}:files`, item: claim.item, by });
-    else for (const file of files) await attach(w, task, { ...file, bytes: Buffer.from(file.bytes), by, at: w.now() });
+    else for (const file of files) await attach(w, task, { ...file, bytes: Buffer.from(file.bytes), by });
   }
   return { task, comment: await comment(w, task, { body: first, by, ...(claim ? { effect: { key: `${claim.key}:first`, item: claim.item } } : {}) }) };
 }

@@ -319,8 +319,16 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   });
 
   const about = t.aside_of ? await asideText(tx, ref.ws, t.aside_of) : undefined;
+  // The files that arrived by the item's input snapshot: a file uploaded after that snapshot belongs to the next item,
+  // even while this one is still starting.
   const attachments = (
-    await tx.query("select id, name, mime, octet_length(bytes) as size from core.attachments where workspace_id = $1 and task_id = $2 and at <= $3 order by id", [ref.ws, ref.task, at])
+    await tx.query(
+      `select a.id, a.name, a.mime, octet_length(a.bytes) as size from core.attachments a
+       join (select coalesce(max(n.at), $6::timestamptz) as at from core.inputs n where n.workspace_id = $1 and n.agent_id = $3 and n.task_id = $2
+             and n.revision > $4 and n.revision <= $5) snap on a.at <= snap.at
+       where a.workspace_id = $1 and a.task_id = $2 order by a.id`,
+      [ref.ws, ref.task, ref.agent, item.from_rev.toString(), item.to_rev.toString(), at],
+    )
   ).rows.map((r) => AttachmentRow.parse(r));
   // Other chats' titles are the owner's alone. They are listed only in the agent's own chat with no source conversation
   // (others can read the reply in one), on a run whose every input has the owner's authority. A bound run never gets here.

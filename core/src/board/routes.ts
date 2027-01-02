@@ -316,8 +316,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       if (!t) return notFound("task");
       const bytes = Buffer.from(ctx.input.data, "base64");
       if (!bytes.length || bytes.length > 25 * 1024 * 1024) return refuse("bad_file", "a file is 1 byte to 25 MB");
-      const run = w(tx, ctx.ws);
-      return { id: await attach(run, t.id, { name: ctx.input.name, mime: ctx.input.mime, bytes, by: o.by, at: run.now() }) };
+      return { id: await attach(w(tx, ctx.ws), t.id, { name: ctx.input.name, mime: ctx.input.mime, bytes, by: o.by }) };
     })),
     rawRoute({
       method: "GET",

@@ -180,14 +180,19 @@ test("a message sent twice with one request id is posted once", async () => {
   expect((await x.q("select count(*)::int as n from core.comments where task_id = $1 and body = 'ping'", [chat]))[0]?.n).toBe(1);
 });
 
-test("a chat request recorded before payload fingerprints still replays", async () => {
+test("a chat request recorded before payload fingerprints still replays only its own payload", async () => {
   const x = (w = await boardWorld());
   await x.agent("helper");
+  await x.agent("other");
   const request = crypto.randomUUID();
   const input = { agent: "helper", text: "From before the upgrade", request };
   const first = await x.call("POST", "/api/chats", { input });
   expect(first.status).toBe(200);
   await x.q("update core.effects set work_item = $2 where workspace_id = $1 and effect_key = $2", [x.ws, `chat.start:${request}`]);
+  // A changed replay is refused before the fingerprint is adopted, never answered with the old chat.
+  expect((await x.call("POST", "/api/chats", { input: { ...input, text: "Different words" } })).status).toBe(409);
+  expect((await x.call("POST", "/api/chats", { input: { ...input, agent: "other" } })).status).toBe(409);
+  expect((await x.q("select count(*)::int as n from core.tasks where chat_agent is not null"))[0]?.n).toBe(1);
   const again = await x.call("POST", "/api/chats", { input });
   expect(again.body).toEqual(first.body);
   expect((await x.q("select count(*)::int as n from core.tasks where chat_agent is not null"))[0]?.n).toBe(1);

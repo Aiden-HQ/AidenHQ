@@ -90,12 +90,11 @@ export async function emit(w: Pick<W, "tx" | "ws">, kind: string, o: { actor?: A
 }
 
 // Files attached to a task once per effect key (`attach` for each): a replay returns the ids the first call stored.
-export async function attachOnce(w: Pick<W, "tx" | "ws" | "now">, task: TaskId, files: { name: string; mime: string; bytes: Uint8Array }[], o: { key: string; item: string; by: Actor }): Promise<string[]> {
+export async function attachOnce(w: Pick<W, "tx" | "ws">, task: TaskId, files: { name: string; mime: string; bytes: Uint8Array }[], o: { key: string; item: string; by: Actor }): Promise<string[]> {
   const claim = await claimEffect(w, o.key, o.item, "attach");
   if (!claim.fresh) return z.array(z.string()).parse(claim.result);
   const ids: string[] = [];
-  const at = w.now();
-  for (const f of files) ids.push(await attach(w, task, { name: f.name, mime: f.mime, bytes: Buffer.from(f.bytes), by: o.by, at }));
+  for (const f of files) ids.push(await attach(w, task, { name: f.name, mime: f.mime, bytes: Buffer.from(f.bytes), by: o.by }));
   await recordEffect(w, o.key, task, ids);
   return ids;
 }
