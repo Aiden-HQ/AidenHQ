@@ -30,6 +30,10 @@ export type Delivered = Parameters<NonNullable<ConsumerPorts["subscribers"]>["ha
 export const owner = (user: UserId): Actor => ({ kind: "user", user });
 export const external: Actor = { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: false };
 
+// A scripted agent that writes. Woken to settle a write its checks could not confirm, it only looks, as an agent is told to: a
+// body that made its call again would send a second write, into whichever test runs by then.
+export const writing = (f: AttemptBody): AttemptBody => async (a) => (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "write.unresolved") ? {} : f(a));
+
 // A running core on a fresh database: one workspace, an owner, scripted bodies per agent, a movable clock.
 export type WorldOpts = {
   attests?: (c: string) => boolean;

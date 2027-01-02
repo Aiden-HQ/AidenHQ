@@ -85,8 +85,8 @@ type Parts = {
   // The vault holding `vapid.json` and the notice queue, for the devices card.
   vault: { get(name: string): string | undefined; put(name: string, value: string): void };
   notices: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }>; ready(): Promise<{ module: string; up: boolean }[]> };
-  // The source runner's resync (absent where no runner runs) and the consumer's replay; the rest of `SourcesPort` is built here from the store.
-  sources: { resync: SourcesPort["resync"]; scopesEmpty: NonNullable<ConnectionDeps["scopesEmpty"]>; replay: SourcesPort["replay"]; coverage: () => SourceCoverageHint[]; connectionOf: (source: string) => string | undefined };
+  // The source runner's resync (absent where no runner runs); the rest of `SourcesPort` is built here from the store.
+  sources: { resync: SourcesPort["resync"]; scopesEmpty: NonNullable<ConnectionDeps["scopesEmpty"]>; coverage: () => SourceCoverageHint[]; connectionOf: (source: string) => string | undefined };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
   appSessions: AppSessionsPort;
   // The instance repository's main, for the owner MCP's `build_guide`; absent without an instance repository.

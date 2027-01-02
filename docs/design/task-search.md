@@ -37,7 +37,8 @@ stored vector without a model call.
 Embedding is its own worker beside the event reader, so a slow provider never holds up keyword indexing. It reserves the spend
 under a key per task and text before the provider is called, and the vector lands with the settlement. A failed call leaves the
 row keyword-only and retries after a backoff (a minute, doubling, to an hour); a spend refusal leaves it stale and the pass tries
-again after a cooldown. A row embedded by another model is re-embedded once the model changes.
+again after a cooldown. A row embedded by another model is re-embedded once the model changes. A routine's feed task (Intake's,
+for one), which every run rewrites, is never summarised or embedded: keywords find it.
 
 ## Query
 

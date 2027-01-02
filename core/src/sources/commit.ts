@@ -240,15 +240,18 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
       await tx.query(`delete from ${ident(schema)}.change where workspace_id = $1 and scope = $2`, [ws, k.scope]);
       // Done once: a purged scope owes nothing more (a later declaration sets its retire rule again).
       await tx.query("update core.source_scopes set retire = 'keep' where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [ws, k.source, k.account, k.scope]);
-    } else if (e.kind === "resolve_window") {
+    } else if (e.kind === "resynced") {
       // Only what the walk served: a range it could not read stays open.
-      await tx.query(
+      const closed = await tx.query(
         `update core.dispositions d set resolved_at = $7 where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'window_expired' and resolved_at is null
            and (detail->>'from')::timestamptz >= $5::timestamptz and (detail->>'to')::timestamptz <= $6::timestamptz
            and not exists (select 1 from jsonb_to_recordset($8::jsonb) as x("from" timestamptz, "to" timestamptz)
              where x."from" < (d.detail->>'to')::timestamptz and x."to" > (d.detail->>'from')::timestamptz)`,
         [ws, k.source, k.account, k.scope, e.from, e.to, ctx.now, JSON.stringify(e.except)],
       );
+      if (e.owed && !closed.rowCount) continue;
+      const range = { from: e.from, to: e.to };
+      await applyEffects(tx, ws, k, [{ kind: "event", event: "source.resynced", body: range }, { kind: "disposition", d: { outcome: "resynced", why: `resynced ${e.from} to ${e.to}`, detail: range } }], ctx);
     }
   }
 }

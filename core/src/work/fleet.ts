@@ -13,12 +13,13 @@ import { AGENT_ENDED, CODE_AGENT_DEFAULT, OPEN_TASK, OWED, PARKED, TaskId, TOOL_
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
 // Every list holds at most LIMIT rows and says when it was cut (`more`), so a missing row means recovered only on a list that
-// was not cut. Lists are oldest first, except `dead_events`, which is newest first by each group's newest occurrence.
+// was not cut. Lists are oldest first, except `dead_events` (by each group's newest occurrence) and `asked`, which are newest first: a
+// new row of theirs starts a check, which must see it.
 
 /** Work owed to an agent that the scheduler could start but has not, this long after it came due. */
 const QUEUED_MS = HOUR;
 /** A child waiting on its requesting agent's answer this long. */
-const ASKED_MS = HOUR;
+export const ASKED_MS = HOUR;
 /** A routine whose next fire is this far overdue: its schedule stopped. */
 const MISSED_MS = 15 * 60_000;
 /** The owner's open tasks untouched this long (and not snoozed on Home) are rechecked against their sources. */
@@ -190,14 +191,14 @@ export async function fleetStatus(
        join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
        left join core.tasks r on r.workspace_id = t.workspace_id and r.id::text = t.waiting_on->'requester'->>'task'
        where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'agent' and t.updated_at < $2
-       order by t.updated_at`,
+       order by t.updated_at desc`,
       [ws, before(ASKED_MS)],
     ),
     owner_stale: await list(
       tx,
       Owner,
       `select t.number, ${TITLE_SQL}, t.updated_at as since from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id
-       where t.workspace_id = $1 and u.role = 'owner' and ${OPEN_TASK("t")} and t.merged_into is null and t.updated_at < $2 and t.number > $3
+       where t.workspace_id = $1 and u.role = 'owner' and ${OPEN_TASK("t")} and t.updated_at < $2 and t.number > $3
          and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = u.id and z.ref = 'task:' || t.id::text and z.until > $4)
        order by t.number`,
       [ws, before(OWNER_STALE_MS), ownerAfter, now],

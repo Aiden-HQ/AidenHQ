@@ -90,7 +90,7 @@ export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; 
               {!editing && <Button disabled={busy || q.stale} onClick={() => setEditing(true)}>Edit</Button>}
             </TaskActions>
           )}
-          {issue && !open && !issue.mergedInto && <Button disabled={busy} onClick={() => void run("reopen", () => tasksApi.reopen(issue.id), "Reopened")}>Reopen</Button>}
+          {issue && !open && <Button disabled={busy} onClick={() => void run("reopen", () => tasksApi.reopen(issue.id), "Reopened")}>Reopen</Button>}
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><CloseIcon /></button>
         </header>
         <div className="drawer-scroll">
@@ -105,7 +105,6 @@ export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; 
               )}
               <TaskLineage issue={issue} />
               {issue.asideOf && <p className="tk-dwait calm">A side chat about <a href={`#/t/${issue.asideOf.id}`}>{issue.asideOf.title}</a></p>}
-              {issue.mergedInto && <p className="tk-dwait calm">Merged into <a href={`#/t/${issue.mergedInto.identifier}`}>{issue.mergedInto.title}</a></p>}
               {issue.waiting?.toOwner && <p className="tk-dwait">{issue.waiting.kind === "decision" ? "A card waits on you" : issue.waiting.kind === "delivery" ? "Did it arrive? Say on Home" : "Waiting on your reply"} · {ago(issue.waiting.since)}</p>}
               <TaskFacts task={issue} issue={issue} omit={["Task", "Labels", "Repeats"]} assignee={owner && open ? <AssignTrigger who={owner} open={!!assign} label={`Reassign, now ${shortName(owner)}`} onOpen={setAssign} /> : undefined} />
               {open && <Fields issue={issue} busy={busy} plan={(p) => run("save", () => tasksApi.plan(issue.id, p), "Saved")} />}

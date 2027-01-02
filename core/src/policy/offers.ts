@@ -137,11 +137,9 @@ export type OfferState = {
 export async function offerStates(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<OfferState[]> {
   const src = await sourceOf(tx, ws, agent);
   if (!src) return [];
-  const [rows, saved, caps] = await Promise.all([
-    tx.query("select offer, version, when_, to_, brief, gate, context, uses from core.offers where workspace_id = $1 and agent_id = $2 order by offer", [ws, src.id]),
-    savedOffers(tx, ws),
-    outsideOf(tx, ws),
-  ]);
+  const rows = await tx.query("select offer, version, when_, to_, brief, gate, context, uses from core.offers where workspace_id = $1 and agent_id = $2 order by offer", [ws, src.id]);
+  const saved = await savedOffers(tx, ws);
+  const caps = await outsideOf(tx, ws);
   return rows.rows.map((r) => {
     const o = OfferRow.parse(r);
     const ceiling: Declared = { to: o.to_, uses: o.uses };

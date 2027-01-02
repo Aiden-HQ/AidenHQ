@@ -349,7 +349,7 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor,
     // An agent's task has no owner bucket, and a task that is open again no longer reads merged.
     `update core.tasks set status = $3, waiting_on = $4, assignee_agent_id = $5, assignee_user_id = $6, updated_at = now(),
        bucket = case when $6::uuid is null then null else bucket end, bucket_rank = case when $6::uuid is null then null else bucket_rank end,
-       bucket_since = case when $6::uuid is null then null else bucket_since end, merged_into = case when $3 in ('done', 'cancelled') then merged_into else null end,
+       bucket_since = case when $6::uuid is null then null else bucket_since end,
        closed_at = case when $3 in ('done', 'cancelled') then coalesce(closed_at, now()) end
      where workspace_id = $1 and id = $2`,
     [w.ws, task, state.status, state.waiting ? JSON.stringify(state.waiting) : null, "agent" in state.assignee ? state.assignee.agent : null, "user" in state.assignee ? state.assignee.user : null],
@@ -599,16 +599,18 @@ async function filingFacts(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<{ lab
   return { labels: r.labels, filings: r.filings };
 }
 
-const EndFacts = z.object({ holds_write: z.boolean(), reported: z.boolean(), last_run: z.string(), last_why: z.string().nullable() });
+const EndFacts = z.object({ scheduled: z.boolean(), holds_write: z.boolean(), reported: z.boolean(), last_run: z.string(), last_why: z.string().nullable() });
 /**
- * What a task's end says of how it went, as facts a subscriber's selector can match (`data`): whether it is a self-task holding
- * a write (a delivery or a decision, not work), whether its agent left any comment on it, and how that agent's latest run on it
- * ended (`none` when it never ran), with why when it failed. The run this close superseded is passed over for the latest other
- * attempt, falling back to it when it was the only one; a run superseded earlier (stopped, reassigned) stays the latest outcome.
+ * What a task's end says of how it went, as facts a subscriber's selector can match (`data`): whether a schedule filed it (a
+ * routine or a repeating task), whether it is a self-task holding a write (a delivery or a decision, not work), whether its agent
+ * left any comment on it, and how that agent's latest run on it ended (`none` when it never ran), with why when it failed. The run
+ * this close superseded is passed over for the latest other attempt, falling back to it when it was the only one; a run superseded
+ * earlier (stopped, reassigned) stays the latest outcome.
  */
 async function endFacts(w: W, task: TaskId, supersededRun?: string): Promise<z.infer<typeof EndFacts>> {
   const { rows } = await w.tx.query(
-    `select exists (select 1 from core.writes x where x.workspace_id = t.workspace_id and x.wait_task = t.id) as holds_write,
+    `select coalesce(t.created_by->>'kind' = 'schedule', false) as scheduled,
+       exists (select 1 from core.writes x where x.workspace_id = t.workspace_id and x.wait_task = t.id) as holds_write,
        exists (select 1 from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.author->>'kind' = 'agent' and c.author->>'agent' = t.assignee_agent_id::text) as reported,
        coalesce(r.state, 'none') as last_run, r.why as last_why
      from core.tasks t
@@ -1298,9 +1300,7 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   const told = await deliverClose(w, task, as, by, freed, said);
   // What this close was holding up is looked at right after commit: a dependent left with nothing armed is reported, once.
   await requestUnarmed(w, [...freed.map((f) => f.task), ...(await parentOf(w, task))]);
-  const closed = z.object({ number: z.coerce.number(), merged_into: z.coerce.number().nullable() }).parse(
-    (await w.tx.query("select t.number, m.number as merged_into from core.tasks t left join core.tasks m on m.workspace_id = t.workspace_id and m.id = t.merged_into where t.workspace_id = $1 and t.id = $2", [w.ws, task])).rows[0],
-  );
+  const closed = z.object({ number: z.coerce.number() }).parse((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
   for (const f of freed) {
     if (f.task === told || !f.agent) continue;
     // Each blocker's end is its own input, saying how it ended. One closing while others stay open is held (NEVER_RUNS): the
@@ -1315,7 +1315,7 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
       ...(f.still ? { due: NEVER_RUNS } : {}),
       ...(f.tools ? { tools: f.tools } : {}),
       ...(f.policy || f.ask ? { provenance: { policy: f.policy, ask: f.ask } } : {}),
-      input: { sender: f.context_recorded ? { kind: "system" } : by, authority: f.authority, body: { kind: "unblocked", blocker: closed.number, status: as, ...(closed.merged_into !== null ? { mergedInto: closed.merged_into } : {}) } },
+      input: { sender: f.context_recorded ? { kind: "system" } : by, authority: f.authority, body: { kind: "unblocked", blocker: closed.number, status: as } },
     });
   }
   if (effect) await recordEffect(w, effect.key, task);
@@ -1400,17 +1400,21 @@ async function deliverClose(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   if (r.kind !== "agent") return undefined;
   if (by.kind === "agent" && (await attemptTask(w, by.attempt)) === r.task) return undefined;
   const words = said ?? { earlier: await saidOn(w, task) };
-  const t = z.object({ number: z.coerce.number(), created_authority: Authority, merged_into: z.coerce.number().nullable() }).parse(
-    (await w.tx.query("select t.number, t.created_authority, m.number as merged_into from core.tasks t left join core.tasks m on m.workspace_id = t.workspace_id and m.id = t.merged_into where t.workspace_id = $1 and t.id = $2", [w.ws, task])).rows[0],
+  const t = z.object({ number: z.coerce.number(), created_authority: Authority }).parse(
+    (await w.tx.query("select number, created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0],
   );
   const edge = freed.find((f) => f.task === r.task);
   // Held while the requester waits on any other open task, whether or not this child was one of its blockers.
   const blocked = edge?.still || (await w.tx.query("select 1 from core.task_blockers where workspace_id = $1 and task_id = $2 limit 1", [w.ws, r.task])).rowCount;
   const authority = lowest([await authorityFor(w, by), t.created_authority, ...words.earlier.map((e) => e.authority), ...(edge ? [edge.authority] : [])]);
-  const scopes = (await Promise.all([by, ...words.earlier.map((e) => e.by)].map((a) => scopeOfActor(w, a)))).filter((x): x is string[] => x !== null);
+  const scopes: string[][] = [];
+  for (const a of [by, ...words.earlier.map((e) => e.by)]) {
+    const scope = await scopeOfActor(w, a);
+    if (scope) scopes.push(scope);
+  }
   const tools = scopes.length ? scopes.reduce((a, b) => a.filter((x) => b.includes(x))) : undefined;
   const closedAt = z.date().parse((await w.tx.query("select closed_at from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.closed_at);
-  const body = { kind: "child.done", child: task, number: t.number, status: as, ...(t.merged_into !== null ? { mergedInto: t.merged_into } : {}), ...(words.reply ? { reply: words.reply } : {}), ...(words.earlier.length ? { earlier: words.earlier.map((e) => e.body) } : {}) };
+  const body = { kind: "child.done", child: task, number: t.number, status: as, ...(words.reply ? { reply: words.reply } : {}), ...(words.earlier.length ? { earlier: words.earlier.map((e) => e.body) } : {}) };
   await enqueue(w, { agent: r.agent, task: r.task, key: `closed:${task}:${closedAt.toISOString()}`, ...(blocked ? { due: NEVER_RUNS } : {}), ...(tools ? { tools } : {}), input: { sender: by, authority, body } });
   return r.task;
 }

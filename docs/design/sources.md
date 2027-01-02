@@ -65,7 +65,8 @@ behind or has a gap.
   before any vendor call; the walk pages the source's bounded history read, takes turns with live reads and backs off on
   its own clock, announces every item in its range that was never announced (`events.keys` dedupes; the event carries
   `recovered` and `occurred_at`), and clears only its own debt: a gap arriving during it starts the next walk. What the
-  vendor can no longer serve is a `window_expired` disposition with exact bounds (`Page.lost`).
+  vendor can no longer serve is a `window_expired` disposition with exact bounds (`Page.lost`). A finished walk is recorded
+  (`source.resynced` and its disposition) only when it resolved one of those, or when a Resync rebuilt the scope.
 - **Where debt comes from.** Day 0: an account's first connect owes its history window (activation less the source's history
   days), read back announcing with `recovered` and `day0`, for Intake to judge. A scope declared with `historyDays: -1` has
   no window: its first read is a silent baseline from 1970-01-01, never a Day-0 owed walk, and `baseline_from` records the

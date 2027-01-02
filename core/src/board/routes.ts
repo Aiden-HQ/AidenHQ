@@ -7,7 +7,7 @@ import { scheduleProblem } from "../settings/index.ts";
 import { REPEAT_CORE } from "../tool-rows/index.ts";
 import { facts } from "../memory/index.ts";
 import { answerQuestion } from "../notify/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createRepeat, createTask, edit, leadAgent, markRead, merge, order, plan, recur, repeatWords, reopen, retry, runNow, retryTrial, runTrial, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createRepeat, createTask, edit, leadAgent, markRead, order, plan, recur, repeatWords, reopen, retry, runNow, retryTrial, runTrial, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
 import { Board, Bucket, CostsWindow, Home, Priority, Teammates, type SettingRow } from "./contract.ts";
 import type { BoardDeps, BoxProofRow } from "./ports.ts";
 import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammateStaff, teammates, trialOf } from "./reads/agents.ts";
@@ -275,12 +275,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // The move was written before the order refused: the whole write is undone.
       if ("kind" in r && m) throw new Rollback(r);
       return r;
-    })),
-    on("POST /api/tasks/:id/merge", (ctx) =>
-    // `merge` locks both tasks in id order; locking the source here first could deadlock an opposite merge.
-    asOwner(ctx, async (tx, o) => {
-      const id = TaskId.safeParse(ctx.params.id);
-      return id.success ? merge(w(tx, ctx.ws), id.data, TaskId.parse(ctx.input.into), o.by) : notFound("task");
     })),
     on("POST /api/tasks/:id/read", (ctx) =>
     asOwner(ctx, async (tx, o) => {
@@ -624,9 +618,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
   // Sources: phase 4's functions through a port; a function it lacks refuses rather than guessing.
   const sources = ports.sources;
   const sourceRoutes: AnyRoute[] = [
-    on("GET /api/why", async (ctx) => {
-      return { hits: await store.tx((tx) => sources.whyNot(tx, ctx.ws, ctx.input.q, { limit: ctx.input.limit })) };
-    }),
     // The owner check commits first: the resync calls the vendor, which never runs inside a transaction.
     on("POST /api/sources/:source/:account/:scope/resync", async (ctx) => {
       const o = await asOwner(ctx, async () => ({ ok: true as const }));
@@ -634,12 +625,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       return (await sources.resync(ctx.ws, ctx.params.source ?? "", ctx.params.account ?? "", ctx.params.scope ?? "")) ?? { ok: true as const };
     }),
     on("POST /api/subscriptions/:id/resync", (ctx) => asOwner(ctx, async (tx, o) => (await sources.resyncSubscription(tx, ctx.ws, ctx.params.id ?? "", o.by)) ?? { ok: true as const })),
-    on("POST /api/subscriptions/:id/replay", async (ctx) => {
-      // The owner check commits first: a replay delivers the event in the consumer's own transactions.
-      const o = await asOwner(ctx, async (_tx, owner) => owner);
-      if ("kind" in o) return o;
-      return (await sources.replay(ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const };
-    }),
   ];
 
   return [...insight, ...taskRoutes, ...decisionRoutes, ...agentRoutes, ...sourceRoutes, ...settingsRoutes(d)];

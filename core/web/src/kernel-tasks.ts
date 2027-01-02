@@ -69,7 +69,6 @@ export const tasksApi = {
   plan: (id: string, p: TaskPlan) => api("POST /api/tasks/:id/plan", { params: { id }, input: p }),
   /** The owner's tasks in the order they rank, first on top. `move` first plans one of them (a drop from another column), in the same write; answers what it replaced. */
   order: (ids: string[], move?: { task: string; bucket: Bucket; planOn?: string | null; since?: string | null }) => api("POST /api/board/order", { input: { ids, ...(move ? { move } : {}) } }),
-  merge: (id: string, into: string) => api("POST /api/tasks/:id/merge", { params: { id }, input: { into } }),
   read: (id: string) => api("POST /api/tasks/:id/read", { params: { id } }),
   retry: (id: string) => api("POST /api/tasks/:id/retry", { params: { id } }),
   /** Stops the task's running work (`run`: the run the page shows working, so one started since is never stopped); the task stays open and can be started again by a comment or Retry. */

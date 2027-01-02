@@ -1,10 +1,9 @@
 // Agents › Flow (#/agents/flow[/<tab>]): where work went in a period. Overview counts what started, finished and failed and lists the
 // slowest and, for each journey a module declares (a pull request), what is in progress, which step it is in, what it waits on and, in
-// a dialog, its steps over time; Timeline draws each piece of work's events along the period. "Why didn't it arrive?" looks a name up in what the sources
-// dropped or skipped, with Replay on a poisoned event and Resync on a subscription that fell behind.
+// a dialog, its steps over time; Timeline draws each piece of work's events along the period.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { agentsApi, type Churn, type FlowRead, type FlowTotals, type Journey, type Lifecycle, type WhyHit } from "./kernel-agents";
-import { Banner, Button, Dialog, EmptyState, Input, Page, PageHeader, Section, Segmented, StatBlock, StatusDot, Tabs, Tag, type StatusTone } from "./ui";
+import { agentsApi, type Churn, type FlowRead, type FlowTotals, type Journey, type Lifecycle } from "./kernel-agents";
+import { Banner, Button, Dialog, EmptyState, Page, PageHeader, Section, Segmented, StatBlock, StatusDot, Tabs, Tag, type StatusTone } from "./ui";
 import { agoLabel, errText } from "./util";
 import { useHash } from "./route";
 import "./flow.css";
@@ -56,7 +55,6 @@ export function FlowView() {
       <Tabs<Tab> label="View" value={tab} tabs={TABS} href={(k) => `#/agents/flow${k === "overview" ? "" : `/${k}`}`} />
       {error && <Banner tone="danger" action={<Button size="sm" onClick={() => void load()}>Try again</Button>}>Couldn't load flow: {error}</Banner>}
       {!data ? (error ? null : <p className="cost-empty" role="status">Loading flow…</p>) : tab === "overview" ? <Overview journeys={data.journeys} totals={data.totals} lifecycles={data.lifecycles} churn={data.churn} /> : <Timeline journeys={data.journeys} lifecycles={data.lifecycles} days={Number(days)} />}
-      {tab === "overview" && <Why />}
     </Page>
   );
 }
@@ -244,62 +242,5 @@ function Timeline({ journeys, lifecycles, days }: { journeys: Journey[]; lifecyc
         {open && <Waterfall row={open} />}
       </Dialog>
     </>
-  );
-}
-
-/** "Why didn't it arrive?": what the sources did with a name, with the fix where there is one. */
-function Why() {
-  const [q, setQ] = useState("");
-  const [hits, setHits] = useState<WhyHit[] | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const fail = (e: unknown) => (setError(errText(e)));
-  const look = async () => {
-    if (!q.trim()) return;
-    setBusy("search");
-    setError("");
-    try {
-      setHits((await agentsApi.why(q.trim())).hits);
-    } catch (e) {
-      fail(e);
-    } finally {
-      setBusy(null);
-    }
-  };
-  const fix = async (h: WhyHit, how: "replay" | "resync") => {
-    if (!h.subscription) return;
-    setBusy(`${how}:${h.subscription}:${h.position ?? ""}`);
-    setError("");
-    try {
-      await (how === "replay" && h.position ? agentsApi.replay(h.subscription, h.position) : agentsApi.resync(h.subscription));
-      await look();
-    } catch (e) {
-      fail(e);
-    } finally {
-      setBusy(null);
-    }
-  };
-  return (
-    <Section title="Why didn't it arrive?" hint="Type what you expected: a sender, a channel, a repository.">
-      <form className="flow-why" onSubmit={(e) => (e.preventDefault(), void look())}>
-        <Input type="search" aria-label="What didn't arrive" placeholder="A name, a channel or an address" maxLength={200} value={q} onChange={(e) => setQ(e.target.value)} />
-        <Button type="submit" disabled={busy === "search" || !q.trim()}>{busy === "search" ? "Looking…" : "Look"}</Button>
-      </form>
-      {error && <Banner tone="danger">{error}</Banner>}
-      {hits && !hits.length && <EmptyState>Nothing was dropped or skipped for "{q.trim()}".</EmptyState>}
-      {hits && hits.length > 0 && (
-        <ul className="flow-list">
-          {hits.map((h, i) => (
-            <li key={`${h.at}${i}`}>
-              <span><b>{words(h.outcome)}</b>{h.scope ? ` · ${h.scope}` : ""}{h.detail ? ` · ${h.detail}` : ""}</span>
-              <span className="flow-meta">{agoLabel(h.at)}{h.resolved ? " · resolved" : ""}</span>
-              {!h.resolved && h.subscription && (h.position
-                ? <Button size="sm" disabled={busy !== null} onClick={() => void fix(h, "replay")}>Replay</Button>
-                : <Button size="sm" disabled={busy !== null} onClick={() => void fix(h, "resync")}>Resync</Button>)}
-            </li>
-          ))}
-        </ul>
-      )}
-    </Section>
   );
 }

@@ -449,7 +449,7 @@ describe("a task that repeats", () => {
     const sid = "11111111-1111-4111-8111-111111111111";
     const recurring = { schedule: sid, cron: "0 9 * * *", tz: "Asia/Dubai", paused: false, nextRunAt: "2026-12-08T05:00:00Z", definition: true };
     const sched = { id: sid, agent: { key: "iris", name: "Iris" }, title: "Daily", cron: "0 9 * * *", tz: "Asia/Dubai", nextRunAt: "2026-12-08T05:00:00Z", lastRunAt: null, last: null, paused: false, waiting: [], task: uuid(1), model: null, modelDefault: null, revs: { paused: 1, cron: 1, tz: 1, model: 1 } };
-    const issue = { ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, failed: false, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, chat: null, aside: null, asideOf: null, lines: [], comments: [], recurring };
+    const issue = { ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, failed: false, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], chat: null, aside: null, asideOf: null, lines: [], comments: [], recurring };
     let fail = true;
     const { el, sent } = await mount("task", (path, method) => {
       if (path === "/api/board") return answer({ ...board(), schedules: [sched] });
@@ -545,7 +545,7 @@ describe("Later", () => {
 
 describe("the task drawer", () => {
   const issue = (over: object = {}) => ({
-    ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, failed: false, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, chat: null, aside: null, asideOf: null, lines: [],
+    ...card(1, "Triage the inbox"), description: "", bucket: "triage", lane: null, failed: false, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], chat: null, aside: null, asideOf: null, lines: [],
     comments: [{ id: "c1", body: "See https://example.com/a/path\n\n1. one\n2. two", kind: "comment", author: { kind: "agent", name: "Iris" }, untrusted: true, createdAt: "2026-12-06T00:00:00Z" }, { id: "c2", body: "Moved to Today", kind: "notice", author: { kind: "system", name: "Board" }, untrusted: false, createdAt: "2026-12-06T01:00:00Z" }],
     ...over,
   });

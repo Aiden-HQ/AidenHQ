@@ -42,7 +42,7 @@ const needsBody = (today: string, parked: string) => `with n as (
           (select c.body, 2, c.at from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.kind = 'comment' and c.authority = 'external'
             and t.assignee_agent_id is not null and c.author->>'agent' = t.assignee_agent_id::text order by c.at desc limit 1)
         ) c order by rank, at desc limit 1) q on btrim(q.body) <> ''
-    where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner' and t.merged_into is null and ${awake("'task:' || t.id")}
+    where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner' and ${awake("'task:' || t.id")}
     union all
     select 'approval', d.id::text, w.created_at, t.id, t.number, t.title, g.key, g.name, w.id::text, null, null, 1, null
     from core.decisions d join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
@@ -57,7 +57,7 @@ const needsBody = (today: string, parked: string) => `with n as (
       case when o.why in ('incident', 'computers') then 2 else 3 end, case when o.why is null then t.bucket_rank when o.why = 'blocks' then '-infinity' end
     from core.tasks t cross join lateral (select case when ${incident} then 'incident' when ${noComputers} then 'computers'
       when exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id) then 'blocks' end as why) o
-    where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and t.merged_into is null and ${awake("'task:' || t.id")}
+    where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and ${awake("'task:' || t.id")}
       and (o.why is not null or ${blocksAgentWork("t")} or (not ('waiting-on' = any(t.labels)) and ('needs-response' = any(t.labels)
         or (${taskBucketSql("t", today)} = 'today' and exists (select 1 from core.workspaces w where w.id = $1 and w.onboarded_at is not null)))))
     union all

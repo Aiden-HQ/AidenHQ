@@ -394,7 +394,7 @@ async function resumeFrom(tx: Tx, ws: WorkspaceId, key: string, module: string, 
   return { position: parked > floor ? parked : floor, id: z.string().nullable().parse(row.sub_id ?? null) };
 }
 
-// Retention removed events a subscription never saw: it stops and says so until the owner resyncs it (Q4). A module
+// Retention removed events a subscription never saw: it stops and says so until it is resynced (Q4). A module
 // subscription that declared `on_behind: resync` (it converges from level events) moves past the gap itself, in the same
 // transaction, the window_expired disposition kept as the record.
 export async function behind(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, through: bigint) {
@@ -422,7 +422,7 @@ export async function agentByKey(w: W, key: string): Promise<AgentId | undefined
 
 const SubRow = RoutineRow.extend({ owner_kind: z.enum(["agent", "module", "router"]), agent_id: AgentId.nullable(), position: z.coerce.bigint() });
 
-// Q5: an owner's resync moves a behind subscription to the retention watermark; an agent's gets one input naming the
+// Q5: a resync moves a behind subscription to the retention watermark; an agent's gets one input naming the
 // range it missed, so it can read the warehouse for it.
 export async function resync(w: W, sub: string, by: Actor): Promise<void | Refusal> {
   // A routine's standing task is locked before its subscription row, the order delivery and a module refresh take them.
@@ -445,7 +445,7 @@ export async function resync(w: W, sub: string, by: Actor): Promise<void | Refus
       throw err;
     }
   }
-  const through = await toFloor(w.tx, w.ws, sub, s.position, "the owner resynced the subscription past the removed events");
+  const through = await toFloor(w.tx, w.ws, sub, s.position, "the subscription was resynced past the removed events");
   if (s.agent_id && task) {
     const body = { kind: "subscription.missed", from: s.position.toString(), to: through.toString() };
     await enqueue(w, { agent: s.agent_id, task, ...(s.due_at ? { due: s.due_at } : {}), key: `missed:${sub}:${through}`, input: { sender: by, authority: await authorityFor(w, by), body: routineInput(s.due_at, body) } });

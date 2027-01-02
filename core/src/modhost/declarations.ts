@@ -769,6 +769,8 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
     const out = new Set<string>();
     for (const t of g) {
       const row = byTool.get(t);
+      // A tool core removed leaves a module's explicit list, so the module still loads after the update.
+      if (!row && connection === "core" && t === "task_merge") continue;
       if (!row) return refuse(`${connection} has no tool ${t}`);
       if (row.grants !== "any") return refuse(`${connection}.${t} is granted by the owner directly, never by a manifest: remove it`);
       out.add(t);

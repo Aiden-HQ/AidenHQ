@@ -763,7 +763,7 @@ test("the attachment timestamp backfill takes event times and dates unknown file
   await w.db.owner.pool.query("update events.log set at = $3 where workspace_id = $1 and kind = 'attachment.added' and body->>'attachment' = $2", [w.ws, known, old]);
   await w.db.owner.pool.query("delete from events.log where workspace_id = $1 and kind = 'attachment.added' and body->>'attachment' = $2", [w.ws, unknown]);
   await w.db.owner.pool.query("alter table core.attachments drop column at");
-  const started = new Date();
+  const started = (await w.q("select clock_timestamp() as at"))[0]?.at as Date;
   const sql = readFileSync(new URL("../../migrations/202701020200_attachment_at.sql", import.meta.url), "utf8");
   await w.db.owner.pool.query(sql);
   const rows = await w.q("select name, at from core.attachments where task_id = $1 order by name", [task]);
