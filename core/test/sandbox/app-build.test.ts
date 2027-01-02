@@ -103,7 +103,6 @@ test("an app builds from its repository at a commit and deploys by its image id"
   expect(first.image).toMatch(/^sha256:[0-9a-f]{64}$/);
   // The launcher's own tag and labels name it.
   const labels = JSON.parse(sh("docker", ["image", "inspect", "-f", "{{json .Config.Labels}}", first.image])) as Record<string, string>;
-  expect(labels["aidenhq.keep"]).toBe("1");
   expect(labels["aidenhq.app-image"]).toBe(app.name);
   // Asked again (the same commit): the built image, no second build.
   const t = Date.now();

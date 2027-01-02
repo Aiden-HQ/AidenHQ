@@ -13,7 +13,8 @@ How an app deploy is checked, built and run by the apps platform and its launche
   branch (a preview: its PR's head as the code host names it now), sends the app folder's tree (`GitCache.appContext`, links
   kept) to the launcher's `PUT /app-builds/<id>`, and the launcher builds that folder (its `.dockerignore` honoured) on the host
   daemon's BuildKit (`launcher/appbuild.ts`: fixed flags, no entitlement, secret, ssh or build arg; tag `aidenhq-app/<app>:<id>`
-  labelled `aidenhq.keep`), answering the image's local id. One build per app, repo, folder and commit (`ab-<hash>`): a repeat
+  labelled `aidenhq.app-image`, which the updater's image sweep never
+  removes), answering the image's local id. One build per app, repo, folder and commit (`ab-<hash>`): a repeat
   call, a restarted kernel or a preview joins it. Each `app_deploy` ask is the app's one `pending_deploys` row (the newest ask
   wins, so a late build never deploys over a newer deploy): it pins the commit (`apps.commit`), waits 100 s for the build,
   then answers `building` and hands the ask to the kernel (`apps.deploy_when_built`), which files it again as the app builder,

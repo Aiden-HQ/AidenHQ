@@ -145,14 +145,17 @@ export async function within<T, L>(p: Promise<T>, ms: number, onLate?: () => L):
 }
 
 // Steps of one loop, each under its own deadline. A step whose work outlived its deadline stays here until it settles: the
-// next run skips that name rather than stacking another copy of the same abandoned work. Abandoned or failed work is logged
-// with the step's duration and the caller goes on: a stall must name itself, and a later step never waits for it.
+// next run skips that name rather than stacking another copy of the same abandoned work. Abandoned, failed or slow work is
+// logged with the step's duration and the caller goes on: a stall must name itself, and a later step never waits for it. A
+// quick success says nothing: steps run every second, and their lines would crowd everything else out of the journal.
 type StepObserver = (loop: string, ms: number, outcome: "ok" | "overran" | "failed") => void;
 let stepObserver: StepObserver | undefined;
 /** Product telemetry's liveness sampler (lifecycle/telemetry-health.ts) sees each step's loop, duration and outcome; one at a time. */
 export function observeSteps(fn: StepObserver | undefined): void {
   stepObserver = fn;
 }
+
+const SLOW_STEP_MS = 1_000;
 
 export function steps(loop: string) {
   const inflight = new Map<string, Promise<unknown>>();
@@ -192,7 +195,9 @@ export function steps(loop: string) {
         console.warn(log(name, ms, "overran", { budget_ms: budgetMs }));
         return undefined;
       }
-      console.info(log(name, ms, "ok"));
+      // `log` tells the observer of every step, so it runs for a quick one too.
+      const line = log(name, ms, "ok");
+      if (ms >= SLOW_STEP_MS) console.info(line);
       return first.value;
     } catch (err) {
       console.warn(log(name, Math.round(performance.now() - began), "failed", { error: err instanceof Error ? err.message : String(err) }));
