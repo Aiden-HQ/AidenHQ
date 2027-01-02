@@ -23,8 +23,10 @@ const HEALTHY_MS = 60_000;
 const SMOOTH_MS = 10_000;
 // While connected, whether the connection is still wanted is asked this often.
 export const RECHECK_MS = 30_000;
-// How long Slack gets to close the socket after saying `disconnect`.
+// How long Slack gets to close the socket after saying `disconnect`, before it is closed here.
 const CLOSE_WAIT_MS = 30_000;
+// How long a close made here may take: the host cuts a socket whose peer never answers the close after 30 s.
+const GONE_WAIT_MS = 35_000;
 
 const Frame = z.looseObject({ type: z.string().optional(), envelope_id: z.string().optional(), payload: z.unknown().optional(), reason: z.string().optional(), num_connections: z.number().optional(), connection_info: z.looseObject({ app_id: z.string().optional() }).optional() });
 // What the host hands over for the socket's end.
@@ -141,7 +143,6 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
     const closed = new Promise<string>((resolve) => (ended = resolve));
     let hello = false;
     let refresh = false;
-    let stuck = false;
     let rejected: string | undefined;
     let restart = false;
     let stop = false;
@@ -187,15 +188,17 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
 
     // Once this connection is over (stopped, replaced, rejected, cancelled), nothing more of it is stored.
     let over = false;
+    let missed = false;
     let gone: () => void = () => undefined;
-    const goneFrame = new Promise<void>((resolve) => (gone = resolve));
+    const goneFrame = new Promise<true>((resolve) => (gone = () => resolve(true)));
     const onFrame = (raw: unknown) => {
       const end = Closed.safeParse(raw);
       if (end.success) {
         gone();
         return void chain.then(() => ended(end.data.closed));
       }
-      if (over || typeof raw !== "string") return;
+      if (over) return void (missed = true);
+      if (typeof raw !== "string") return;
       let frame: z.infer<typeof Frame>;
       try {
         frame = Frame.parse(JSON.parse(raw));
@@ -224,7 +227,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       if (type === "disconnect") {
         // Slack closes the socket itself shortly; a new address is asked for once it has.
         refresh = true;
-        const wait = setTimeout(() => ((stuck = true), ended("slack did not close the socket it asked to replace")), CLOSE_WAIT_MS);
+        const wait = setTimeout(() => ended("slack left open the socket it asked to replace"), CLOSE_WAIT_MS);
         void closed.then(() => clearTimeout(wait));
         return;
       }
@@ -280,14 +283,14 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
     // receiving (and splitting) Slack's events, and a replacement under the same name would be refused.
     over = true;
     await ctx.stream.close(link.name).catch(() => undefined);
-    await Promise.race([goneFrame, sleep(CLOSE_WAIT_MS)]);
+    const freed = await Promise.race([goneFrame, sleep(GONE_WAIT_MS)]);
     await Promise.all([chain, ...pending]).catch((err: unknown) => console.error(`slack: a socket mode frame (${link.name}) failed`, errText(err)));
     // Only after what was accepted is stored (it is routed by the app's row) is the app marked not receiving.
     await link.ended?.().catch(() => undefined);
-    smooth = refresh && rejected === undefined;
+    smooth = refresh && rejected === undefined && !missed;
     if (signal.aborted || stop) return;
-    // The listen ends, and the lease keeper starts it again; the call's end closes the socket it still holds.
-    if (stuck) throw new Error("slack did not close the socket it asked to replace");
+    // A socket that may still be open never gets a second one beside it: the listen ends, and the lease keeper starts it again.
+    if (!freed) throw new Error("the slack socket to replace did not close");
     if (rejected !== undefined) await fail(new Error(`slack: ${link.name}: ${rejected}`));
     else if (restart || refresh || (hello && Date.now() - started >= HEALTHY_MS)) {
       // A refresh Slack asked for, or a connection that lived, is replaced at once; one that dies young waits longer each time.

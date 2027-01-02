@@ -5,6 +5,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -668,6 +669,24 @@ test("a host sleep takes nothing from a run's time", async () => {
   } finally {
     Date.now = real;
   }
+}, 30_000);
+
+test("a kernel killed while it answers a box's first ask costs the run nothing: the box asks again", async () => {
+  let asks = 0;
+  const kernel = createServer((req, res) => (++asks === 1 ? void req.socket.destroy() : void res.writeHead(200, { [KERNEL_ANSWER]: "1" }).end("{}")));
+  const listen = async (s: Server) => {
+    await new Promise<void>((ok) => s.listen(0, "127.0.0.1", ok));
+    const at = s.address();
+    return `http://127.0.0.1:${typeof at === "object" && at ? at.port : 0}`;
+  };
+  const box = boxServer({ kernelUrl: await listen(kernel), key: "launcher-key" });
+  try {
+    await mcpReady(await listen(box), "box-token", { deadline: new Date(Date.now() + 20_000), abort: new AbortController().signal, progress() {} });
+  } finally {
+    box.close();
+    kernel.close();
+  }
+  expect(asks).toBe(2);
 }, 30_000);
 
 test("mcpReady outwaits the launcher's hold and surfaces its unreachable-kernel answer instead of retrying", async () => {

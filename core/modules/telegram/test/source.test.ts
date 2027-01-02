@@ -58,6 +58,19 @@ test("an agent's own send, a message without text and a muted channel under `tag
     expect(events).not.toContain("9:13:deleted");
   }), 120_000);
 
+test("the owner's side of a chat with a bot is nobody's to-do: marked automated, not bot-written, and ignored by the shared view", () =>
+  withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    const chat = { id: "55", type: "dm", title: "Helper Bot", muted: false, folders: [], archived: false, bot: true };
+    v.push({ kind: "user", user_id: "55", handle: "helper_bot", display_name: "Helper Bot", is_bot: true });
+    v.push({ ...dm("21", 1, { sender_id: "42", outgoing: true, from_owner: true }), chat });
+    v.push({ kind: "edit", chat, message_id: "21", text: "edited", media: null, edit_date: ms(1.5), revision: "1:abcd1234" });
+    await w.advance(MIN);
+    const sent = (await announced(w)).filter((e) => e.id === "55:21");
+    expect(sent).toMatchObject([{ bot: false, from_owner: true, data: { automated: true } }, { data: { automated: true } }]);
+    expect((await w.w.db.owner.pool.query("select ignore from src_telegram.chat_messages where conversation = '55'")).rows).toEqual([{ ignore: true }]);
+  }), 120_000);
+
 test("with telegram_muted = all, a muted channel is stored and its messages are posted", () =>
   withWorld({ ...suite, settings: { telegram_muted: "all" } }, async (w, v) => {
     await suite.play(w, v);

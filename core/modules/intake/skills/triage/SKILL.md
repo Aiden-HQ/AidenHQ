@@ -21,7 +21,7 @@ Judge the item's own ask or promise; earlier messages in the conversation were t
 - **`agent`**: an ask that is plainly a teammate's (`team`) and needs nothing from the owner. Write it so they can act without reading the source. Unsure: `owner`.
 - **`note`**: something new for a task that is already open. On meeting-notes mail, file only the actions Meetings has not.
 - **`closed`**: see Closing.
-- **`alert`**: production down; a security incident that needs the owner (a decision, a credential, a material change in exposure, or nobody handling it); or their manager or an executive needing an answer now. An incident already owned and handled, with nothing asked of the owner, is `nothing` until it gets worse. Unsure: `owner`.
+- **`alert`**: production down; a security incident that needs the owner (a decision, a credential, a material change in exposure, or nobody handling it); or their manager or an executive needing an answer now. An incident somebody else is handling, with nothing asked of the owner, is `alert` with `handled: true` (their digest) once; its later updates are `nothing` until it gets worse. Unsure: `owner`.
 
 A task's body starts with `Priority: medium.` (`high` is rare: a deadline today or tomorrow, or a blocker; `low` for nice-to-haves), then the source (type, where, from, when, link exactly as given), what is asked and a suggested next step. An ask to review, approve or merge one pull request adds a `PR: <url>` line, so the task closes with it.
 

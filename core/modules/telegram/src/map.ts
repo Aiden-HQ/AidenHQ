@@ -8,7 +8,7 @@ const eventText = (s: string) => {
   return { text: t.text, ...(t.truncated ? { truncated: true } : {}) };
 };
 
-const Chat = z.object({ id: z.string(), type: z.enum(["dm", "group", "channel"]), title: z.string(), muted: z.boolean(), folders: z.array(z.string()), archived: z.boolean() });
+const Chat = z.object({ id: z.string(), type: z.enum(["dm", "group", "channel"]), title: z.string(), muted: z.boolean(), folders: z.array(z.string()), archived: z.boolean(), bot: z.boolean().optional() });
 const Media = z.object({ kind: z.string(), size: z.number().optional(), file_name: z.string().optional() }).nullable();
 const seq = { seq: z.number().int() };
 export const Update = z.discriminatedUnion("kind", [
@@ -38,6 +38,9 @@ const chatRow = (c: ChatFacts): Row => ({ chat_id: c.id, type: c.type, title: c.
 
 /** Whom a message concerns, as Telegram names them: the other person of a private chat; in a group, who it replies to and who it tags by name. */
 const parties = (u: Extract<Update, { kind: "message" }>): string[] => [...new Set(u.chat.type === "dm" ? [u.chat.id] : [...(u.reply_to_sender ? [u.reply_to_sender] : []), ...u.mentioned])].slice(0, 200);
+
+// A chat with a bot is machine correspondence on both sides. Not `bot`: the owner wrote their own side, and may summon an agent there.
+const machine = (c: ChatFacts): Row => (c.bot ? { automated: true } : {});
 
 const KIND = { dm: "direct", group: "group", channel: "channel" } as const;
 /**
@@ -83,14 +86,14 @@ export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
         at: u.at, table: "message", row,
         ...(event ? { events: [{
           resource: c.id, id: `${c.id}:${u.message_id}`, kind: "message", parties: parties(u), author: u.sender_id, ...eventText(shown), bot: u.bot, from_owner: u.from_owner, labels, addressing: addressingOf(u),
-          data: { chat_type: c.type, ...(u.attribution ? { attribution: u.attribution } : {}), ...(c.title ? { resource_name: c.title.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(thread ? { thread } : {}) },
+          data: { chat_type: c.type, ...machine(c), ...(u.attribution ? { attribution: u.attribution } : {}), ...(c.title ? { resource_name: c.title.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(thread ? { thread } : {}) },
         }] } : {}),
       }];
     }
     case "edit": {
       // The object is the message; the edit's own time and a hash of its text are the transition (the adapter's queue number does not survive a replaced file): A -> B -> A is three events, a redelivery is the same one.
       const text = u.text ?? "";
-      const event = { resource: u.chat.id, id: `${u.chat.id}:${u.message_id}`, kind: "message", revision: u.revision, ...(u.chat.type === "dm" ? { parties: [u.chat.id] } : {}), ...eventText(text) };
+      const event = { resource: u.chat.id, id: `${u.chat.id}:${u.message_id}`, kind: "message", revision: u.revision, ...(u.chat.type === "dm" ? { parties: [u.chat.id] } : {}), ...(u.chat.bot ? { data: machine(u.chat) } : {}), ...eventText(text) };
       return [{ at: o.at, table: "message", row: { ...key(u.message_id), ...content(u.text, u.media) }, events: [event] }];
     }
     case "edited":

@@ -15,7 +15,7 @@ import { APP_IMAGE, type AppBuildOptions, type AppBuildView, appImageTag, BuildI
 // The build box limit; a build past it is killed (BuildKit cancels it).
 const APP_BUILD_MS = 30 * 60_000;
 const LOG_MAX = 64 * 1024;
-export const LABELS = { keep: "aidenhq.keep", app: "aidenhq.app-image", build: "aidenhq.app-build" } as const;
+export const LABELS = { app: "aidenhq.app-image", build: "aidenhq.app-build" } as const;
 
 /** The UTC ISO week (`2026-W50`): the value release images build with (SECURITY_REFRESH). An app Dockerfile that declares
  * `ARG SECURITY_REFRESH` before its security upgrade (the starter does) rebuilds that layer at its first build each week
@@ -36,7 +36,7 @@ const buildArgs = (app: string, id: string, ctx: string, o: AppBuildOptions, at:
   "buildx", "build", "--progress", "plain", "--file", join(ctx, o.dockerfile ?? "Dockerfile"), "--tag", appImageTag(app, id),
   ...(o.target ? ["--target", o.target] : []), ...Object.entries(o.args).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]),
   "--build-arg", `SECURITY_REFRESH=${securityRefresh(at)}`,
-  "--label", `${LABELS.keep}=1`, "--label", `${LABELS.app}=${app}`, "--label", `${LABELS.build}=${id}`, ctx,
+  "--label", `${LABELS.app}=${app}`, "--label", `${LABELS.build}=${id}`, ctx,
 ];
 
 type Docker = (args: string[], o?: { timeoutMs?: number; max?: number; stdin?: number }) => Promise<Result>;

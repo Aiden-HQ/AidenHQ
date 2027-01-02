@@ -217,7 +217,7 @@ that does is covered:
 | `kind` | `direct` (every message is to the owner) or `group` |
 | `sent_at`, `text`, `url` | when, what, and a link (null where the app has none) |
 | `from_owner`, `to_owner`, `owner_reacted` | the owner wrote it; it names or replies to them; they reacted to it |
-| `ignore` | from a bot or a notice, or in a muted or archived conversation |
+| `ignore` | from a bot or a notice, or in a muted or archived conversation, or a direct chat with a bot |
 
 Deleted and system messages are left out of the view.
 

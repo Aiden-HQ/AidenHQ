@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { drain, forgetDrain, markDrain } from "../../src/lifecycle/index.ts";
+import { observeSteps } from "../../src/proc/index.ts";
 import { world, type World } from "../fixture.ts";
 
 let w: World | undefined;
@@ -11,18 +12,18 @@ afterEach(async () => {
 
 // A pause starts nothing: a pass asked for after it runs no scheduler step, so the grace goes only to work already running.
 test("a pause stops the scheduler's passes", async () => {
-  const info = spyOn(console, "info").mockImplementation(() => undefined);
+  let steps = 0;
+  observeSteps((loop) => void (loop === "scheduler" && steps++));
   try {
     w = await world();
-    const steps = () => info.mock.calls.filter((c) => String(c[0]).includes('"scheduler step"')).length;
     await w.core.pass();
-    const ran = steps();
+    const ran = steps;
     expect(ran).toBeGreaterThan(0);
     w.core.pause();
     await w.core.pass();
-    expect(steps()).toBe(ran);
+    expect(steps).toBe(ran);
   } finally {
-    info.mockRestore();
+    observeSteps(undefined);
   }
 });
 

@@ -1081,7 +1081,9 @@ test("the owner is told once a head, only of a fleet PR still waiting on their a
   await h.facts(fleet);
   expect(told(await feed(h, event("status", { head: "h1", prs: [91] })))).toEqual([]);
   expect(await waited(91, 14)).toEqual([]);
-  expect(await waited(91, 2)).toEqual([expect.objectContaining({ kind: "decision", text: expect.stringContaining(`https://github.com/${REPO}/pull/91`) })]);
+  // Plain words and what to do: Ship's own wording (the tier, its settings) stays on its page.
+  expect(await waited(91, 2)).toEqual([expect.objectContaining({ kind: "decision", text: `${REPO}#91 needs an approving review before it can merge. Approve it on GitHub, or ask another reviewer if GitHub won't let you: https://github.com/${REPO}/pull/91` })]);
+  expect(String((await waitRow(h, 91))?.wait_why)).toContain("approve is observe");
   expect(await waited(91, 30)).toEqual([]);
   // A new head has its own grace.
   await h.facts({ ...fleet, head: "h2" });
