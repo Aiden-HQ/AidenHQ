@@ -82,13 +82,13 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   // A tool's note is this run's record, so it is kept whole; only the agent's own final words are bounded.
   const withNote = words ? ` The agent said: ${state.reported ? words : head(words, 1500)}` : "";
   if (broken) return { notice: `**Failed:** ${broken.why}.${withNote} ${AGAIN}`, failed: broken.why, code: broken.code };
-  // Words that came before the turn's last call are no answer: the run ended empty.
+  // Words that came before the turn's last call are no answer: without a report or a close, the run ended empty.
   const interim = end.interim === true && final !== NO_REPLY && !SILENT.test(final);
   if (end.exit === "done" && ((final && !interim) || state.close || state.reported)) {
     // A silent reply: words ending in a NO_REPLY line are a note on the task, never a reply anyone is told of.
     const silent = SILENT.exec(final);
     const note = silent ? final.slice(0, silent.index).trim() : undefined;
-    const words = final === NO_REPLY || silent ? undefined : final || undefined;
+    const words = final === NO_REPLY || silent || (interim && state.reported) ? undefined : final || undefined;
     const said = [state.reported, words].filter((x): x is string => Boolean(x)).join("\n\n");
     // One post per close: the close note is posted only by a run that says nothing else.
     // The record of a scheduled run that closed its task and changed nothing else names the reads behind it.

@@ -660,7 +660,11 @@ test("a message that came before the turn's last call is no answer: it goes back
   await ends(l, second, { exit: "done", final: "It is live.", harnessSession: "t" });
   await l.settled(task);
   expect((await l.comments(task)).map((c) => c.body)).toEqual(["It is live."]);
-  // A close, or a deliberate silence, before the last call still ends the run.
+  // What a tool reported is the answer, without the words before it; a close, or a deliberate silence, still ends the run.
+  const reported = await l.task(agent, { title: "Report" });
+  await ends(l, await box(l, reported, 1), interim, { calls: 1, reported: "All green." });
+  await l.settled(reported);
+  expect((await l.comments(reported)).map((c) => c.body)).toEqual(["All green."]);
   const quiet = await l.task(agent, { title: "Sweep" });
   await ends(l, await box(l, quiet, 1), { ...interim, final: "NO_REPLY" });
   await l.settled(quiet);
