@@ -13,12 +13,13 @@ import { AGENT_ENDED, CODE_AGENT_DEFAULT, OPEN_TASK, OWED, PARKED, TaskId, TOOL_
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
 // Every list holds at most LIMIT rows and says when it was cut (`more`), so a missing row means recovered only on a list that
-// was not cut. Lists are oldest first, except `dead_events`, which is newest first by each group's newest occurrence.
+// was not cut. Lists are oldest first, except `dead_events` (by each group's newest occurrence) and `asked`, which are newest first: a
+// new row of theirs starts a check, which must see it.
 
 /** Work owed to an agent that the scheduler could start but has not, this long after it came due. */
 const QUEUED_MS = HOUR;
 /** A child waiting on its requesting agent's answer this long. */
-const ASKED_MS = HOUR;
+export const ASKED_MS = HOUR;
 /** A routine whose next fire is this far overdue: its schedule stopped. */
 const MISSED_MS = 15 * 60_000;
 /** The owner's open tasks untouched this long (and not snoozed on Home) are rechecked against their sources. */
@@ -89,13 +90,6 @@ type FleetStatus = {
   ungranted_connections: List<z.infer<typeof Ungranted>>;
   lost_connections: List<z.infer<typeof Lost>>;
 } & Awaited<ReturnType<typeof sourceFleetLists>> & DetectorLists;
-
-/** An agent's task (alias `t`) waiting on the answer of the agent that asked for it. */
-const ASKED = "t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'agent'";
-
-/** Whether a row joined the `asked` list after `since` (the list is oldest first and cut, so its items can't say). */
-export const askedSince = async (tx: Tx, ws: string, now: Date, since: Date): Promise<boolean> =>
-  ((await tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and ${ASKED} and t.updated_at < $2 and t.updated_at >= $3 limit 1`, [ws, new Date(now.getTime() - ASKED_MS), new Date(since.getTime() - ASKED_MS)])).rowCount ?? 0) > 0;
 
 /** Lists the Steward does not settle: the unarmed list is told to whoever asked already, and the owner's stale tasks have their own recheck. */
 export const STEWARD_SKIPS = new Set<string>(["unarmed", "owner_stale"]);
@@ -196,8 +190,8 @@ export async function fleetStatus(
       `select t.number, ${TITLE_SQL}, a.key as agent, t.updated_at as since, r.number as requester_task from core.tasks t
        join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
        left join core.tasks r on r.workspace_id = t.workspace_id and r.id::text = t.waiting_on->'requester'->>'task'
-       where t.workspace_id = $1 and ${ASKED} and t.updated_at < $2
-       order by t.updated_at`,
+       where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'agent' and t.updated_at < $2
+       order by t.updated_at desc`,
       [ws, before(ASKED_MS)],
     ),
     owner_stale: await list(

@@ -2,7 +2,7 @@ import { LINK_MAX, type LinkedFact, type LinkedTask } from "@aidenhq/core-sdk/of
 import { z } from "zod";
 import type { Tx } from "../store/index.ts";
 import { DAY, HOUR } from "./fleet-detector.ts";
-import { askedSince, fleetStatus, STEWARD_SKIPS } from "./fleet.ts";
+import { ASKED_MS, fleetStatus, STEWARD_SKIPS } from "./fleet.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
 import { errText, AGENT_ENDED, AGENT_FAILED, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
 import { FAILURE_KEY } from "./failure-key.ts";
@@ -429,7 +429,7 @@ export async function fleetDue(tx: Tx, ws: string, now: Date, o: { gate?: Module
   const seen = new Set<string>();
   if (checked) {
     if (!status.dead_events.items.some((r) => r.newest > checked)) seen.add("dead_events");
-    if (!(await askedSince(tx, ws, now, checked))) seen.add("asked");
+    if (!status.asked.items.some((r) => r.since.getTime() + ASKED_MS > checked.getTime())) seen.add("asked");
   }
   const lists = Object.entries(status).flatMap(([name, v]) => (!STEWARD_SKIPS.has(name) && !seen.has(name) && typeof v === "object" && v !== null && "items" in v && Array.isArray(v.items) && v.items.length ? [name] : []));
   // A tracked incident still open is looked at too: the run that sees it recovered is what clears it.
