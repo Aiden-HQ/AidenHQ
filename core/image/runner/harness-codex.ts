@@ -366,7 +366,7 @@ export const codex: Harness = {
         }
         else if (m.method === "item/started" && m.params?.item?.type === "userMessage") read(m.params.item.content);
         else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) [said, interim] = [m.params.item.text.trim(), false];
-        else if (m.method === "item/started" && CALLS.has(m.params?.item?.type ?? "")) interim = said !== "";
+        else if (m.method === "item/started" && (CALLS.has(m.params?.item?.type ?? "") || m.params?.item?.type === "collabAgentToolCall")) interim = said !== "";
         else if (m.method === "item/agentMessage/delta" && typeof m.params?.delta === "string" && m.params.delta) o.delta?.(m.params.delta);
       },
     });

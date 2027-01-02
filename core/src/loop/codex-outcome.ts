@@ -12,7 +12,7 @@ import { NO_REPLY } from "./parse.ts";
 // The tail of a notice: said only once the automatic tries are spent, or where another would only repeat the failure or a send.
 export const AGAIN = "It won't try again by itself: reply here to have it go on.";
 /** The tail where the cause must be fixed first: the work then goes on by itself (`work/retries.ts`), unless it had already sent something. */
-export const RESUMES = "This goes on by itself once that works again; reply here if it doesn't.";
+export const RESUMES = "This should go on by itself once that works again; if it doesn't, reply here.";
 /** What a person does about a provider's refusal. */
 const PROVIDER_FIX: Record<ModelErrorKind, string> = {
   quota: `Add credit or raise its limit. ${RESUMES}`,
