@@ -1,6 +1,6 @@
 // What ingest tells the module's source, through the adapter's update queue (`updateFeed`, @aidenhq/core-sdk/adapter), served by `telegram_updates`.
 
-export type Chat = { id: string; type: "dm" | "group" | "channel"; title: string; muted: boolean; folders: string[]; archived: boolean };
+export type Chat = { id: string; type: "dm" | "group" | "channel"; title: string; muted: boolean; folders: string[]; archived: boolean; bot: boolean };
 export type Media = { kind: string; size?: number; file_name?: string };
 type Reaction = { reaction: string; count: number; mine: boolean };
 

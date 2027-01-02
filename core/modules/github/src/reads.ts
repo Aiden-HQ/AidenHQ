@@ -44,6 +44,7 @@ const LOG_BYTES = 64_000;
 const LOG_STEP = 6_000;
 const LOG_PAGE = 10_000;
 const THREADS_BUDGET = 8_000;
+const SEARCH_MAX = 50;
 
 type Cursor = { at: string; id: number };
 // Comments and reviews are different collections: each side of a position keeps its own time and id.
@@ -503,7 +504,7 @@ export const reads: Record<string, Read> = {
   ),
   github_search_issues: read(
     "Search GitHub issues and pull requests with GitHub's search syntax, e.g. 'is:pr is:open label:ship', 'repo:acme/api is:open label:bug', or 'org:acme is:pr is:open status:failure' for open pull requests whose checks fail. A query that names no repo:, org: or user: searches every organization and account this install watches (its synced organizations and the owners of its watched repositories), listed in the reply's `scope`; name one to search only there or elsewhere. Returns titles and links; read one with github_issue_read. `incomplete_results: true` means GitHub timed out: search again or narrow the query before treating the list as complete.",
-    z.object({ query: z.string().min(1).max(256), limit: z.number().int().min(1).max(50).default(20) }),
+    z.object({ query: z.string().min(1).max(256), limit: z.number().int().min(1).default(20).describe(`How many to return, at most ${SEARCH_MAX} (a higher ask returns that many)`) }),
     async (a, { gh, ctx }) => {
       // A qualifier inside a quoted phrase is text, not a scope.
       const scoped = SCOPED.test(a.query.replace(/"[^"]*"/g, " "));
@@ -519,7 +520,7 @@ export const reads: Record<string, Read> = {
         const scope = owners.filter((o) => !skipped.includes(o));
         if (!scoped && !scope.length) return none("no watched organization can be searched: authorize single sign-on for the ones in not_searched");
         try {
-          res = await gh.get<{ total_count: number; items: Issue[] }>("/search/issues", { q: [a.query, ...scope.map((o) => `user:${o}`)].join(" "), per_page: a.limit });
+          res = await gh.get<{ total_count: number; items: Issue[] }>("/search/issues", { q: [a.query, ...scope.map((o) => `user:${o}`)].join(" "), per_page: Math.min(a.limit, SEARCH_MAX) });
           break;
         } catch (e) {
           const org = e instanceof HttpError && e.status === 422 ? SAML_SEARCH.exec(e.message)?.[1]?.toLowerCase() : undefined;
@@ -531,6 +532,7 @@ export const reads: Record<string, Read> = {
         notice: UNTRUSTED,
         ...(scoped ? {} : said()),
         total: res.total_count,
+        ...(res.total_count > res.items.length ? { more: `${res.total_count - res.items.length} more match: narrow the query to see them` } : {}),
         ...(res.incomplete_results === true ? { incomplete_results: true } : {}),
         items: res.items.map((i) => ({ repo: i.repository_url.replace(/^.*\/repos\//, ""), number: i.number, kind: i.pull_request ? "pull_request" : "issue", title: i.title, state: i.state, author: i.user?.login, updated_at: i.updated_at, url: i.html_url })),
       };

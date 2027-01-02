@@ -383,8 +383,16 @@ async function upsertAsk(q: Query, repo: string, n: number, head: string, kind: 
 
 /** The waits where a person's approval is all that is left: Ship asks GitHub for a relevant reviewer's review there, once at a head. */
 const APPROVAL_WAITS = new Set<WaitCode>(["approval", "app_cannot_approve", "reapprove"]);
-/** The waits only a person's review ends: the owner is told of one on a fleet PR, since GitHub's own request reaches nobody. */
-const TELL_OWNER = new Set<WaitCode>([...APPROVAL_WAITS, "carry_person"]);
+/**
+ * The waits only a person's review ends: the owner is told of one on a fleet PR, since GitHub's own request reaches nobody. In the
+ * owner's words, what blocks it and what to do; the wait's `why` is for the page and the status tools.
+ */
+const TELL_OWNER: Partial<Record<WaitCode, string>> = {
+  approval: "can't merge until you approve it",
+  app_cannot_approve: "can't merge until you approve it: AidenHQ's GitHub App isn't able to",
+  reapprove: "can't merge until you approve it again: an earlier approval no longer covers its latest changes",
+  carry_person: "can't merge: a reviewer asked for changes. Approve it once you're satisfied they are made",
+};
 
 /** A review request refusal that re-asking at the same head cannot change: no eligible reviewer, or an App that cannot send it. */
 const FINAL_REVIEW_REFUSAL = /nobody fits on |App is not installed on [^,]+, or has not accepted what this write needs|App is not set up, so nothing was filed/;
@@ -423,7 +431,7 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
   const soonest = decided.kind === "wait" ? Math.min(decided.in ?? Infinity, w?.recheck ?? Infinity, w?.bound ?? Infinity) : Infinity;
   const inMs = decided.kind === "wait" ? (Number.isFinite(soonest) ? soonest : null) : decided.kind === "ask" && decided.ask === "settle" ? refusedWait(1) : AFTER_ACTION_MS;
   const sticky = code === "paused" || code === "off" || inMs === null;
-  const forOwner = decided.kind === "wait" && TELL_OWNER.has(decided.code) && f.state === "open" && (r.task !== null || f.published || !member(r)) ? decided : undefined;
+  const forOwner = decided.kind === "wait" && f.state === "open" && (r.task !== null || f.published || !member(r)) ? TELL_OWNER[decided.code] : undefined;
   const stored = await q(
     `update adoptions set wait_code = $3, wait_why = $4, wait_since = case when wait_key is distinct from $5 then now() else wait_since end, wait_key = $5
        where repo = $1 and number = $2 returning (extract(epoch from now() - wait_since) * 1000)::float8 as age`,
@@ -445,7 +453,7 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
   }
   if (untold && tellIn <= 0) {
     await q("update adoptions set owner_told = $3 where repo = $1 and number = $2", [repo, n, f.head]);
-    out.push({ position: e.position, kind: "notify", notice: { kind: "decision", text: `${e.repo}#${n} waits for your review on GitHub: ${untold.why.slice(0, 1_000)}. ${url(e.repo, n)}` } });
+    out.push({ position: e.position, kind: "notify", notice: { kind: "decision", text: `${e.repo}#${n} ${untold}. ${url(e.repo, n)}` } });
   }
   return [...out, ...(await note(q, e, n, r, late ?? decided, s.stop_label))];
 }

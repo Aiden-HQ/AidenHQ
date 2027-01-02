@@ -71,7 +71,13 @@ export async function warehouseQuery(input: unknown, ctx: HostApi): Promise<unkn
   // The cursor is applied before the row and byte caps, so every row of the result is reachable; the first row always comes.
   const from = a.cursor ?? 0;
   const inner = `SELECT row_number() OVER () AS n, ${rowText("_q")} AS r FROM (${body}\n) _q OFFSET ${from} LIMIT ${ROWS + 1}`;
-  const { rows: raw, not_kept } = await answer(ctx, capped(inner, BYTES, true), [], [await ownSchema(ctx), "src_meta"]);
+  const path = [await ownSchema(ctx), "src_meta"];
+  const { rows: raw, not_kept } = await answer(ctx, capped(inner, BYTES, true), [], path).catch(async (e: unknown) => {
+    const why = e instanceof Error ? e.message : String(e);
+    // ignore: without the list, the query's own error is the answer
+    const exists = await whatExists(ctx, body, why).catch(() => undefined);
+    throw exists ? new Refused(`${why}. ${exists}`.slice(0, HINT_CHARS)) : e;
+  });
   const note = notKept(not_kept);
   const got = parseRows(raw.slice(0, ROWS));
   const page = pageRows(got.rows, { ...(a.limit ? { limit: a.limit } : {}) });
@@ -83,16 +89,35 @@ export async function warehouseQuery(input: unknown, ctx: HostApi): Promise<unkn
 // ---- Source streams ----
 
 type Stream = { schema: string; view: string; cols: Set<string> };
-// The views the reader can see in one source schema (the grants are the control), one row per view with its columns: a stream has
-// `seq`. Asked for one schema at a time, so a long column list never meets the read's row cap.
+// The views the reader can see in one source schema (the grants are the control), one row per view with its columns. Asked for
+// one schema at a time, so a long column list never meets the read's row cap.
+async function columnsOf(ctx: HostApi, schema: string): Promise<Map<string, Set<string>>> {
+  const rows = await read(ctx, `SELECT table_name AS v, array_agg(column_name::text ORDER BY ordinal_position) AS c FROM information_schema.columns WHERE table_schema = $1 GROUP BY table_name ORDER BY table_name`, [schema]);
+  return new Map(rows.map((r) => [z.string().parse(r.v), new Set(z.array(z.string()).parse(r.c))]));
+}
+// A stream is a view with `seq`.
 async function viewsOf(ctx: HostApi, schema: string): Promise<Map<string, Stream>> {
-  const rows = await read(ctx, `SELECT table_name AS v, array_agg(column_name::text) AS c FROM information_schema.columns WHERE table_schema = $1 GROUP BY table_name`, [schema]);
-  const out = new Map<string, Stream>();
-  for (const r of rows) {
-    const cols = new Set(z.array(z.string()).parse(r.c));
-    if (cols.has("seq")) out.set(`${schema}.${z.string().parse(r.v)}`, { schema, view: z.string().parse(r.v), cols });
+  const streams = [...(await columnsOf(ctx, schema))].filter(([, cols]) => cols.has("seq"));
+  return new Map(streams.map(([view, cols]) => [`${schema}.${view}`, { schema, view, cols }]));
+}
+
+const HINT_CHARS = 2_000;
+const NAMED = new RegExp(`\\b${SCHEMA_PART}\\.${VIEW_PART}`, "g");
+/** What is there, when Postgres says a query named a source view or a column that is not: the schema's views, or the columns of the source views the query names. */
+async function whatExists(ctx: HostApi, sql: string, why: string): Promise<string | undefined> {
+  const schema = /^relation "(src_[a-z0-9_]+)\.[^"]*" does not exist/.exec(why)?.[1];
+  if (schema) {
+    const views = [...(await columnsOf(ctx, schema)).keys()];
+    return views.length ? `${schema} has ${views.join(", ")}` : `no readable ${schema}: is the source on?`;
   }
-  return out;
+  if (!/^column .+ does not exist/.test(why)) return undefined;
+  const out: string[] = [];
+  for (const name of [...new Set(sql.toLowerCase().match(NAMED))].slice(0, 4)) {
+    const [s = "", view = ""] = name.split(".");
+    const cols = (await columnsOf(ctx, s)).get(view);
+    if (cols) out.push(`${name} has ${[...cols].join(", ")}`);
+  }
+  return out.length ? out.join("; ") : undefined;
 }
 export async function pick(ctx: HostApi, name: string): Promise<{ stream: Stream; siblings: Map<string, Stream> }> {
   const m = VIEW.exec(name);

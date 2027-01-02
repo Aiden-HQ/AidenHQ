@@ -30,6 +30,13 @@ test("a message becomes an update with the facts only TDLib knows", async () => 
   expect(w.updates()).toMatchObject([{ kind: "message", message_id: "5", text: "hi @owner", mentions_me: true, replies_to_me: true, thread_root_id: "1", from_owner: false, chat: { id: "7", type: "dm", muted: false } }]);
 });
 
+test("a private chat with a bot says so on the chat, whoever wrote the message", async () => {
+  const w = world();
+  await w.emit({ _: "updateUser", user: { id: 7, type: { _: "userTypeBot" }, first_name: "Helper" } });
+  await w.emit({ _: "updateNewMessage", message: msg(5, { is_outgoing: true, sender_id: { _: "messageSenderUser", user_id: ME.user_id } }) });
+  expect(w.updates().at(-1)).toMatchObject({ kind: "message", bot: false, chat: { id: "7", bot: true } });
+});
+
 test("a pending send, a secret chat, an excluded chat and the login-code service give nothing", async () => {
   const w = world([8]);
   w.td.on("getChat", (r: { chat_id: number }) => chat(r.chat_id, r.chat_id === 6 ? { _: "chatTypeSecret" } : { _: "chatTypePrivate", user_id: 1 }));

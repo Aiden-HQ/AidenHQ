@@ -377,6 +377,9 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   for (const bad of ["select * from src_test.message", "select * from core.apps", "select * from core.app_tokens", "delete from src_test.message", "select 1; select 2"]) expect(await a.fails(() => q(bad))).toBeDefined();
   expect(await a.fails(() => q("select * from src_test.message"))).toContain("permission denied");
   expect(await a.fails(() => q("select * from core.apps"))).toContain("permission denied");
+  // A name that does not exist is answered with the ones that do: the schema's readable views (with or without `seq`), a view's columns.
+  expect(await a.fails(() => q("select * from src_test.message_list"))).toMatch(/does not exist\. src_test has .*\bmessages\b/);
+  expect(await a.fails(() => q("select m.body from src_test.messages m"))).toMatch(/does not exist\. src_test\.messages has .*\bchannel_id\b.*\btext\b/);
   // A page holds whole rows; `more` reads on.
   const page = (await q("select seq, text from src_test.messages order by seq", { limit: 2 })) as { rows: unknown[]; more?: string };
   expect(page.rows).toHaveLength(2);
