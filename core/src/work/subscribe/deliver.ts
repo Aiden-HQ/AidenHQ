@@ -492,20 +492,22 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { clock?: DueCloc
 
   // What a module subscription is handed: its selector's events, held ones flagged, and a released summons' hand-back.
   const owns = (module: string) => (connection: string) => ports.ownerOf?.(connection) === module;
-  // The actors of the source events an effect's `of` names: each must still be in the log and be one this module's own
-  // subscriptions were handed (a subscription past it, whose selector and grants pass it now), read as delivered (a released
-  // copy is its original sender's). An event pruned or never this module's is missing: the caller runs it as the system's.
+  // The actors of the source events an effect's `of` names: each must still be in the log, be routed, and be one this module's own
+  // subscriptions take (selector and grants pass it now), read as delivered (a released copy is its original sender's). Their
+  // cursors are no test: one moves only after its batch's effects. An event pruned, not yet routed or never this module's is
+  // missing: the caller runs it as external.
   const verifyOf = async (tx: Tx, ws: WorkspaceId, module: string, positions: string[]): Promise<{ actors: Actor[]; missing: string[]; files: { connection: string; key: string }[] }> => {
-    const subs = (await tx.query("select id, position, filter, module from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2", [ws, module])).rows.map((r) => z.object({ position: z.coerce.bigint(), filter: Selector, module: z.string() }).parse(r));
+    const subs = (await tx.query("select filter, module from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2", [ws, module])).rows.map((r) => z.object({ filter: Selector, module: z.string() }).parse(r));
+    const routed = (await ceiling(tx, ws)) ?? 0n;
     const actors: Actor[] = [];
     const missing: string[] = [];
     const files: { connection: string; key: string }[] = [];
     for (const p of [...new Set(positions)]) {
       const at = BigInt(p);
-      const r = await read(tx, ws, at - 1n, { limit: 1 });
+      const r = await read(tx, ws, at - 1n, { limit: 1, through: routed });
       const row = r.rows[0]?.position === at ? r.rows[0] : undefined;
       let actor: Actor | undefined;
-      for (const sub of row ? subs.filter((x) => x.position >= at) : []) {
+      for (const sub of row ? subs : []) {
         const d = row ? (await moduleEvents(tx, ws, sub, [row])).events[0] : undefined;
         if (d) {
           actor = d.actor;

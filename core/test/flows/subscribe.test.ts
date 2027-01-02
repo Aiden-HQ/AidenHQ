@@ -132,6 +132,7 @@ async function run(fn: (s: S) => Promise<void>, o: Parameters<typeof setup>[0] =
     await s.w.close();
   }
 }
+const idOf = (e: Delivered) => z.object({ id: z.string() }).parse(e.body).id;
 const ids = (events: Delivered[]) => events.map((e) => z.object({ id: z.string() }).parse(e.body).id);
 const text = (e: Delivered) => z.object({ text: z.string() }).parse(e.body).text;
 const inputsOf = (s: S, task: TaskId) => s.w.q("select key, authority, body, tools from core.inputs where task_id = $1 and key is not null and key not like 'missed:%' order by revision", [task]);
@@ -2922,6 +2923,37 @@ test("files named by of stay paired with their source module", () =>
       expect(await s.w.q("select module, key from core.staged_files order by module")).toEqual([{ module: "other", key: "shared" }]);
       const bodies = (await s.w.q("select body from core.comments where task_id = $1", [task])).map((c) => String(c.body)).join("\n");
       expect(bodies).toContain("shared: the file was no longer available when the task was filed");
+    },
+    { otherSource: true },
+  ));
+
+test("a work pass names a source event whose own delivery has not committed yet: it keeps the event's authority and files, and an event the module may not read stays refused", () =>
+  run(
+    async (s) => {
+      await s.w.agent("worker");
+      await s.w.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, 'watcher', 'm:0', 'shot.png', 'image/png', convert_to('shot bytes', 'UTF8'))", [s.w.ws]);
+      const [chat, work] = await s.subscribe("watcher", [
+        { handler: "on_chat", filter: { connection: CONN, resource: "*" } },
+        { handler: "on_due", filter: { connection: "watcher", resource: "*", kind: ["watcher.due"] } },
+      ]);
+      // The chat's delivery is held, so its cursor stays before the event.
+      await s.w.q("update core.subscriptions set state = 'behind' where id = $1", [chat]);
+      s.ref.handle = async (events) => Promise.all(events.map(async (e) => ({ kind: "create_task", position: e.position, agent: "worker", title: `from ${idOf(e)}`, files: ["m:0"], of: [String(await s.position(idOf(e)))] })));
+      await s.send({ id: "mine", text: "fix it", owner: true, data: { files: [{ key: "m:0", name: "shot.png" }] } });
+      await s.send({ id: "theirs", text: "fix it", connection: "otherconn" });
+      const at = await s.position("mine");
+      await s.emitOwn("mine");
+      await drained(s, work!);
+      expect(BigInt((await s.subRow(chat!)).position)).toBeLessThan(at);
+      const mine = await taskBy(s, "from mine");
+      expect(await s.w.q("select distinct authority from core.inputs where task_id = $1", [mine])).toEqual([{ authority: "owner" }]);
+      expect(await s.w.q("select name from core.attachments where task_id = $1", [mine])).toEqual([{ name: "shot.png" }]);
+      expect(await s.refused()).toEqual([]);
+
+      await s.emitOwn("theirs");
+      await drained(s, work!);
+      expect(await s.w.q("select distinct authority from core.inputs where task_id = $1", [await taskBy(s, "from theirs")])).toEqual([{ authority: "external" }]);
+      expect(await s.refused()).toEqual([expect.stringContaining("it runs as external")]);
     },
     { otherSource: true },
   ));

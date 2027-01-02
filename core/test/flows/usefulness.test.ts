@@ -117,7 +117,7 @@ test("a bound run reads core.answer's own refusal code and reason", async () => 
   const noAsk = await represented("rep-unavailable");
   await l.q("update core.attempts set ask_id = null where id = $1", [noAsk.attempt]);
   const unavailable = await noAsk.call("core__answer", { kind: "answer", confidence: "high", evidence: [], new: true, text: "Friday." });
-  expect(unavailable).toMatchObject({ isError: true, text: "error: unavailable: this run answers no one through a gated service: your final words are your reply" });
+  expect(unavailable).toMatchObject({ isError: true, text: "error: unavailable: nothing is waiting for an answer here: close the task, or end your turn with exactly NO_REPLY" });
 
   // The gate passes, but the task has no conversation to answer: the refusal keeps its code and reason.
   const noReply = await represented("rep-no-conversation");

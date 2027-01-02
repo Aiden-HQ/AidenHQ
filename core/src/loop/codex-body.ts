@@ -19,7 +19,7 @@ import { scheduled } from "./scheduled.ts";
 import { resultText } from "../tool-text/index.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence, head } from "./fence.ts";
-import { leaksMarkup, MARKUP_CONTINUE, NO_REPLY } from "./parse.ts";
+import { emptyContinue, leaksMarkup, MARKUP_CONTINUE, NO_REPLY } from "./parse.ts";
 import { runProof } from "./proof.ts";
 import { searchesWeb } from "./web.ts";
 import { sideCall } from "./tools/side.ts";
@@ -104,7 +104,7 @@ type CodexBodyDeps = ContextDeps &
 const PAUSE_MS = 5 * 60_000;
 const NO_CALL_RETRIES = 1;
 const NO_CALL_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, without using a tool. Say continue to try again.";
-// A turn that goes back on the same thread with `text` (a pause, markup re-prompt, refused reply or proof correction).
+// A turn that goes back on the same thread with `text` (a pause, markup or empty-end re-prompt, refused reply or proof correction).
 const continuedPrompt = (base: { prompt: string; fullPrompt: string }, text: string) => ({ prompt: text, fullPrompt: `${base.fullPrompt}\n\n${text}` });
 
 /**
@@ -216,13 +216,14 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     try {
       let turn = 1;
       let nudged = 0;
-      // What the turns sent back (for a pause, markup or a refused reply) did: the next turn's state carries it.
+      // What the turns sent back (for a pause, markup, an empty end or a refused reply) did: the next turn's state carries it.
       let carried: Carried | undefined;
       let markup = 0;
       let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
       // How often a summoned reply the conversation refused for its words went back (at most REPLY_TRIES).
       let replyTries = 0;
       let promiseTries = 0;
+      let emptyTries = 0;
       let answered = false;
       // The next turn goes on the same thread with `text`.
       const continueWith = (text: string) => {
@@ -306,7 +307,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           const route = SandboxRoute.catch({ provider: ask.provider, model: ask.model, effort: ask.effort }).parse(row);
           const leaked = head(end.final, 200);
           d.log("codex: the model wrote a tool call as text after re-prompts; the run ends", { agent: a.agent, task: a.task, attempt: a.attempt, provider: route.provider, model: route.model, effort: route.effort, leaked });
-          const why = `wrote a tool call as text instead of making it (provider ${route.provider}, model ${route.model}, effort ${route.effort}): ${leaked}`;
+          const why = `wrote a tool call as text instead of making it (provider ${route.provider}, model ${route.model}, effort ${route.effort})`;
           return stopWith({ said: `${MARKUP_STOPPED} ${AGAIN}`, close: state.close, unfinished: { why, code: "text_as_call", cause: "failed" }, record: state.reported ?? state.closeNote });
         }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
@@ -337,6 +338,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           return stopWith({ said: NO_CALL_STOPPED, close: undefined, unfinished: { why: "only wrote a message, with no tool call", code: "no_call", cause: "failed" } });
         }
         const out = codexOutcome(end, state, scheduled(a.inputs));
+        if (out.code === "no_reply" && emptyTries < CONTINUE_TRIES) {
+          emptyTries++;
+          carried = carryOf(state, steps);
+          continueWith(emptyContinue(chat));
+          continue;
+        }
         const code = out.code ?? "failed";
         // A run that closed its task before it stopped: its record (its report, else its close note) is its reply, as the close stands.
         const record = out.failed && out.close ? (state.reported ?? state.closeNote) : undefined;
