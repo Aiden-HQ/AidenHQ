@@ -364,7 +364,7 @@ async function snapshot(db: Db, c: Ctx) {
     (await rows(db, "select count(*) as n from core.spend where workspace_id = $1 and status = 'settled' and at > $2 and (tokens->>'reconciled_at')::timestamptz > $3", [c.ws, new Date(Math.max(c.now - 60 * DAY_MS, cut.getTime())), new Date(c.now - 7 * DAY_MS)]))[0]?.n ?? 0,
   );
   const stopped = N.parse((await rows(db, `select count(distinct p.task_id) as n from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
-     where p.workspace_id = $1 and ${PARKED("p")} and ${OPEN_TASK("t")} and t.merged_into is null
+     where p.workspace_id = $1 and ${PARKED("p")} and ${OPEN_TASK("t")}
        and exists (select 1 from core.attempts a where a.workspace_id = p.workspace_id and a.task_id = p.task_id and a.work_item = p.item and a.state = 'failed' and a.ended_at >= $2 and coalesce(a.outcome->>'code', 'failed') <> all($3::text[]))`, [c.ws, cut, NO_STOP]))[0]?.n ?? 0);
   return {
     stopped,
