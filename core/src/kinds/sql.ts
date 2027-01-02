@@ -41,7 +41,9 @@ export const SLOTS = (agent: string, other?: string): string =>
 /** The ends the machinery made, never the agent (`core.attempts.outcome->>'code'`): the run's computer was lost or killed for memory,
  *  or the kernel proved it could not go on. Such an attempt keeps its row, its code and its reason, but is no failure of the agent's. */
 const INFRA_ENDS: readonly RunEndCode[] = ["lost", "fault"];
-/** An attempt (a `core.attempts` alias) that failed through the agent's own run, not through the machinery (`INFRA_ENDS`). */
-export const AGENT_FAILED = (x?: string): string => `(${col(x, "state")} = 'failed' and coalesce(${col(x, "outcome")}->>'code', '') not in (${INFRA_ENDS.map((c) => `'${c}'`).join(", ")}))`;
+/** An attempt (a `core.attempts` alias) that failed and whose work went on by itself (work/retries.ts): only the last try is the work's failure. */
+export const RETRIED = (x?: string): string => `(${col(x, "outcome")}->>'retried' is not null)`;
+/** An attempt (a `core.attempts` alias) that failed through the agent's own run, not through the machinery (`INFRA_ENDS`), with no retry of its own to come. */
+export const AGENT_FAILED = (x?: string): string => `(${col(x, "state")} = 'failed' and coalesce(${col(x, "outcome")}->>'code', '') not in (${INFRA_ENDS.map((c) => `'${c}'`).join(", ")}) and not ${RETRIED(x)})`;
 /** An attempt that ended through the agent's own run: done, or failed through the agent (`AGENT_FAILED`). */
 export const AGENT_ENDED = (x?: string): string => `(${col(x, "state")} = 'done' or ${AGENT_FAILED(x)})`;

@@ -105,8 +105,8 @@ export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: st
  *   again by itself on the same item, after `resumeAt` or a backoff, and nobody is told: its body posts no answer for it.
  * - `provider`: the model provider's error, typed by its outcome (`disposition` in models): a `transient` or `ambiguous` one resumes
  *   like an interruption, any other (quota, auth, request, model_unavailable) parks and its requester hears once.
- * - `failed`: anything repeatable or unknown. A fault another run may get past (`claimFaultRetry`) is retried once by itself, unsaid;
- *   else it parks: newer input or an explicit Retry runs it again, and its requester hears once.
+ * - `failed`: anything repeatable or unknown. A fault another run may get past (`claimFaultRetry`) is retried by itself, unsaid, a few
+ *   times; else, or with `disposition: "park"` (a retry could not end otherwise), it parks: newer input or an explicit Retry runs it again, and its requester hears once.
  *   `retry_later` (the agent asked to leave the item unfinished) resumes the same item after the backoff instead.
  * `code`: how it ended, the literal its body picked where it stopped (product telemetry counts runs by it; `why` is words).
  */
@@ -134,7 +134,8 @@ type AttemptDeps = WorkDeps & {
 // `lines`: the summoner's other messages on the claim, which the reply may name too (`message` moves to one when its own was deleted).
 export const ReplyTarget = z.object({ connection: z.string(), tool: z.string(), account: z.string(), conversation: z.string(), message: z.string(), lines: z.array(z.string()).optional(), chat: z.string().optional(), first: z.object({ connection: z.string(), tool: z.string() }).optional() });
 export type ReplyTarget = z.infer<typeof ReplyTarget>;
-export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: string } | { kind: "failed"; why: string; code: RunEndCode };
+// `retried`: the work goes on by itself, so this end is not its failure (`AGENT_FAILED`).
+export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: string } | { kind: "failed"; why: string; code: RunEndCode; retried?: true };
 
 // Authority lost mid-run (fence moved, reassigned, closed, disabled): the run stops and is refused, never retried.
 const Snapshot = z.object({ inputs: z.array(Input), authority: Authority, item: z.string() });
@@ -437,8 +438,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: await lostWhy(w, ref), actor });
             // Decided before anything is said: a run that is retried by itself never tells anyone it failed.
-            const retried = unfinished !== undefined && (await claimFaultRetry(w, { task: i.task, item: i.item, code: unfinished.code }));
-            const recovery: Recovery | undefined = unfinished && (retried ? { kind: "resume", fault: true } : recoveryOf(unfinished));
+            const retryAt = unfinished && unfinished.disposition !== "park" ? await claimFaultRetry(w, { task: i.task, item: i.item, code: unfinished.code }) : undefined;
+            const retried = retryAt !== undefined;
+            if (retried) await w.tx.query("update core.attempts set outcome = outcome || '{\"retried\":true}' where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
+            const recovery: Recovery | undefined = unfinished && (retryAt ? { kind: "resume", at: retryAt, fault: true } : recoveryOf(unfinished));
             // A chat that failed for good always says so, whether or not its body had words for it.
             const reply = retried ? undefined : out.reply || (recovery?.kind === "park" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined);
             const note = retried ? out.record : out.stopped;

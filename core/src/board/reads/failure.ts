@@ -1,7 +1,7 @@
 // A stopped run in plain words with the one action that fixes it. Code picks both from what the kernel recorded (the run's
 // end code, its last model call, the connections its failed calls used); the raw reason stays behind "Technical details".
 import { z } from "zod";
-import { RUN_CAUSE_SAYS, runCause, type WorkspaceId } from "../../kinds/index.ts";
+import { RETRIED, RUN_CAUSE_SAYS, runCause, type WorkspaceId } from "../../kinds/index.ts";
 import type { RunCause } from "../../kinds/telemetry.ts";
 import type { Tx } from "../../store/index.ts";
 import type { RunFailure } from "../contract.ts";
@@ -26,7 +26,7 @@ const Fact = z.object({
   code: z.string().nullable(),
   call: z.object({ outcome: z.string().nullable(), status: z.number().nullable(), provider: z.string().nullable() }).nullable(),
   connection: z.string().nullable(),
-  /** Failed runs since the last one that finished. */
+  /** Failed runs since the last one that finished, without those that were retried by themselves. */
   times: z.number(),
 });
 
@@ -42,7 +42,7 @@ export const failureFacts = (a: string) => `jsonb_build_object(
              join core.tool_calls k on k.workspace_id = x.workspace_id and k.sandbox = x.id and k.is_error
              join core.connections c on c.workspace_id = k.workspace_id and c.name = k.connection and c.status <> 'connected'
              where x.workspace_id = ${a}.workspace_id and x.launched_by = ${a}.id order by k.at desc limit 1),
-  'times', (select count(*) from core.attempts f where f.workspace_id = ${a}.workspace_id and f.task_id = ${a}.task_id and f.state = 'failed'
+  'times', (select count(*) from core.attempts f where f.workspace_id = ${a}.workspace_id and f.task_id = ${a}.task_id and f.state = 'failed' and not ${RETRIED("f")}
              and f.started_at > coalesce((select max(o.started_at) from core.attempts o where o.workspace_id = f.workspace_id and o.task_id = f.task_id and o.state = 'done'), '-infinity')))`;
 
 // The same words the board uses for a connection's name.

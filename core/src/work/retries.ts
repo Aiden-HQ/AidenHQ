@@ -2,11 +2,11 @@ import { z } from "zod";
 import { AgentId, OPEN_TASK, PARKED, TaskId, type RunEndCode, type WorkspaceId } from "../kinds/index.ts";
 import { claimOnce } from "../engine/index.ts";
 import { workspaces, type Store, type Tx } from "../store/index.ts";
-import { FAULTS, NO_EFFECT } from "./decide.ts";
+import { backoffMs, FAULTS, NO_EFFECT } from "./decide.ts";
 import { retry, type W, type WorkDeps } from "./tasks.ts";
 
 // The automatic retries of a run that failed (the claim is an effect of the item, never the pending row's `fails`, which paces the
-// backoff): one after a fault of the run, renewed by newer input, and one per item when what parked it works again.
+// backoff): a few after a fault of the run, renewed by newer input, and one per item when what parked it works again.
 
 /**
  * Whether a write of the item (`item`, on `task`) reached anyone, or may have: one its runs made or reused, or one it was handed
@@ -21,13 +21,24 @@ const MAY_HAVE_SENT = (ws: string, task: string, item: string): string => `exist
         join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
         where wi.workspace_id = ${ws} and wi.id = ${item} and n.body->>'kind' in ('decision.made', 'write.unresolved'))))`;
 
-/** Claims the one retry after a fault that the item's newest input earns (the caller holds its task's lock, in the transaction that ends the run). */
-export async function claimFaultRetry(w: Pick<W, "tx" | "ws">, o: { task: TaskId; item: string; code: RunEndCode }): Promise<boolean> {
-  if (!FAULTS.has(o.code)) return false;
+/** How often an input's failing runs start again by themselves. */
+const FAULT_RETRIES = 5;
+/** The ends that may have taken two hours (a run, or its wait for a computer): retried only as the input's first failure. */
+const SLOW: ReadonlySet<RunEndCode> = new Set(["timeout", "no_computer"]);
+
+/**
+ * Claims the next retry after a fault that the item's newest input still has, and says when it runs: the first at once, then after
+ * 1, 2, 4 and 8 minutes. Undefined when none is left. The caller holds its task's lock, in the transaction that ends the run.
+ */
+export async function claimFaultRetry(w: Pick<W, "tx" | "ws" | "now">, o: { task: TaskId; item: string; code: RunEndCode }): Promise<Date | undefined> {
+  if (!FAULTS.has(o.code)) return undefined;
   const { sent, rev } = z.object({ sent: z.boolean(), rev: z.string() }).parse(
     (await w.tx.query(`select ${MAY_HAVE_SENT("$1", "$2", "$3")} as sent, to_rev::text as rev from core.work_items where workspace_id = $1 and id = $3`, [w.ws, o.task, o.item])).rows[0],
   );
-  return !sent && (await claimOnce(w, `retry:fault:${o.item}:${rev}`, o.item, "retry"));
+  if (sent) return undefined;
+  const key = `retry:fault:${o.item}:${rev}`;
+  for (let n = 1; n <= (SLOW.has(o.code) ? 1 : FAULT_RETRIES); n++) if (await claimOnce(w, n === 1 ? key : `${key}:${n}`, o.item, "retry")) return new Date(w.now().getTime() + (n === 1 ? 0 : backoffMs(n - 1)));
+  return undefined;
 }
 
 const recoveryKey = (item: string) => `retry:provider:${item}`;

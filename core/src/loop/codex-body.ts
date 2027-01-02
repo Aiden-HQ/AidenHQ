@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { isBound, refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK, runCause } from "../kinds/index.ts";
+import { isBound, refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK, runCause, TOOL_LIST_UNREAD } from "../kinds/index.ts";
 import { AgentModels, PROVIDER_IDS, PROVIDER_LABEL, type ProviderId } from "../models/index.ts";
 import { PolicyRefused, requiredToolGaps } from "../policy/index.ts";
 import { fromComputer, sandboxIdOf, grantOnly, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
@@ -167,7 +167,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const required = await store.tx((tx) => requiredToolGaps(tx, a.ws, a.agent, a.item, bound, d.now()));
     if (required.missing.length) {
       const missing = required.missing.map((m) => `${m.name} (${m.why})`).join("; ");
-      return { unfinished: { why: `required scoped tools are unavailable: ${missing}`, code: "tools_failing", cause: "failed" as const } };
+      // A list nobody could read may be back in a minute; a tool its vendor dropped is not.
+      const gone = required.missing.some((m) => !m.why.endsWith(TOOL_LIST_UNREAD));
+      return { unfinished: { why: `required scoped tools are unavailable: ${missing}`, code: "tools_failing", cause: "failed" as const, ...(gone ? { disposition: "park" as const } : {}) } };
     }
     const { refreshed } = await contextStep(a, store, d);
     const ctx = await store.tx((tx) => readContext(tx, a));

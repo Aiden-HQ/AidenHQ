@@ -20,6 +20,15 @@ export async function ends(l: LoopWorld, b: { id: string; wait: string }, result
   });
 }
 
+/** No retry is left for what these tasks' runs have read, so the next failure is the one a person hears of. */
+export const lastTry = (l: LoopWorld, ...tasks: TaskId[]) =>
+  l.q(
+    `insert into core.effects (workspace_id, effect_key, work_item, kind)
+     select wi.workspace_id, 'retry:fault:' || wi.id || ':' || wi.to_rev || n, wi.id, 'retry' from core.work_items wi, unnest(array['', ':2', ':3', ':4', ':5']) n
+     where wi.task_id = any($1::uuid[]) on conflict do nothing`,
+    [tasks],
+  );
+
 /** The task's `n`th box ends on its provider refusing with `kind`. */
 export async function failsOn(l: LoopWorld, task: TaskId, n: number, kind: string) {
   await ends(l, await box(l, task, n), { exit: "harness_failed", final: "", harnessSession: null }, { calls: 1, provider: { kind, message: "no" } });

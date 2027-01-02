@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { backoff } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
-import { isMap, NOT_A_DEFECT, RUN_CAUSE_SAYS, runCause, TaskId, taskIdentifier, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
+import { isMap, NOT_A_DEFECT, RUN_CAUSE_SAYS, runCause, TaskId, taskIdentifier, type WorkspaceId, OPEN_TASK, RETRIED, log } from "../kinds/index.ts";
 import type { RunCause } from "../kinds/telemetry.ts";
 import { CAP_REFUSAL } from "../policy/index.ts";
 import { ownerClock, zoneOr } from "../schedule/index.ts";
@@ -450,7 +450,7 @@ async function failedRuns(tx: Tx, ws: WorkspaceId, at: Date): Promise<string | u
        from core.attempts a
        left join lateral (select s.outcome, s.http_status, s.provider from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.outcome is not null
                            order by s.at desc limit 1) lc on true
-      where a.workspace_id = $1 and a.ended_at > $2 and a.ended_at <= $3
+      where a.workspace_id = $1 and a.ended_at > $2 and a.ended_at <= $3 and not ${RETRIED("a")}
       group by 1, 2, 3, 4, 5, 6`,
     [ws, new Date(at.getTime() - 86_400_000), at, CAP_REFUSAL],
   );

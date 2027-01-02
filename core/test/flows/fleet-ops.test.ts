@@ -10,6 +10,7 @@ import { agentReview, checkOwnerCall, close, comment, connectionGrants, createTa
 import { dueClock } from "../../src/proc/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
+import { lastTry } from "../box-ends.ts";
 import { boardHost, external, world, type Delivered, type World } from "../fixture.ts";
 import { fileVault } from "../file-vault.ts";
 import { settingsWorld } from "../settings-fixture.ts";
@@ -152,7 +153,8 @@ test("fleet_status bounds each module-wait batch by the remaining budget and res
   const made: TaskId[] = [];
   for (let i = 0; i < 12; i++) made.push(await l.task(b, { title: `stuck ${i}` }));
   for (const t of made) await l.settled(t);
-  // Each run only wrote a message, so it is retried once before it is left.
+  // Each run only wrote a message, so it is retried before it is left.
+  await lastTry(l, ...made);
   await l.q("update core.pending set due_at = now() where task_id = any($1::uuid[])", [made]);
   await l.core.pass();
   for (const t of made) await l.settled(t, 2);
@@ -261,15 +263,18 @@ test("the settler restarts a stuck task with its comment, and unblock breaks a b
   l = await loopWorld();
   const steward = await l.agent("steward", true);
   const b = await l.agent("b");
-  l.replyAs(b, { events: answer("Started.") }, { events: answer("Started.") });
-  const x = await l.task(b, { title: "export the report" });
-  const y = await l.task(b, { title: "fetch the numbers" });
-  await l.settled(x);
-  await l.settled(y);
+  const starts = async (title: string) => {
+    l!.replyAs(b, { events: calls(call("b0", "core__task_get", {})) }, { events: answer("Started.") });
+    const task = await l!.task(b, { title });
+    await l!.settled(task);
+    return task;
+  };
+  const x = await starts("export the report");
+  const y = await starts("fetch the numbers");
   await l.q("insert into core.task_blockers (workspace_id, task_id, blocker_id, authority) values ($1, $2, $3, 'owner'), ($1, $3, $2, 'owner')", [l.ws, x, y]);
   const nx = await numberOf(l, x);
   l.replyAs(steward, { events: calls(call("s1", "core__task_assign", { task: nx, comment: "Decided: export without the numbers.", unblock: true })) }, { events: answer("Settled.") });
-  l.replyAs(b, { events: answer("Exporting.") });
+  l.replyAs(b, { events: calls(call("b0", "core__task_get", {})) }, { events: answer("Exporting.") });
   const check = await l.task(steward, { title: "Fleet Ops: check" });
   await l.settled(check);
   expect(texts(l, steward)[0]).toBe(`task #${nx} back in work with b, 1 blocker dropped`);
@@ -1012,10 +1017,10 @@ test("a Fleet Steward-filed Operator ask posts into the chief's chat past intern
     chief,
     {
       events: calls(
-        call("p2", "core__chat_post", {}),
         call("p2x", "core__chat_post", { text: "Not the filed ask" }),
         call("n2", "core__notify", { kind: "decision", text: "Run the host step?", questions: [{ question: "Run it?", options: ["Yes", "No"] }] }),
         call("n3", "core__task_create", { title: "Install gocryptfs for the owner", body: "The owner runs this.", assignee: "owner" }),
+        call("p2", "core__chat_post", {}),
       ),
     },
     { events: answer("Done.") },
@@ -1023,11 +1028,11 @@ test("a Fleet Steward-filed Operator ask posts into the chief's chat past intern
   const ask2 = await operatorAsk(secondTitle, secondBody, chief);
   await l.settled(ask2);
   const said = texts(l, chief);
-  expect(said.at(-4)).toContain("posted the operator ask on your chat #");
-  expect(said.at(-4)).toContain("with its reply notice queued for the channel");
-  expect(said.at(-3)).toStartWith("error: schema:");
+  expect(said.at(-4)).toStartWith("error: schema:");
+  expect(said.at(-3)).toStartWith("error: not_owner_only:");
   expect(said.at(-2)).toStartWith("error: not_owner_only:");
-  expect(said.at(-1)).toStartWith("error: not_owner_only:");
+  expect(said.at(-1)).toContain("posted the operator ask on your chat #");
+  expect(said.at(-1)).toContain("with its reply notice queued for the channel");
   expect((await l.comments(chat)).at(-1)).toMatchObject({ body: second, author: { kind: "agent" } });
   expect((await l.comments(chat)).at(-1)?.body).not.toContain("Not the filed ask");
   expect(await l.attempts(chat)).toHaveLength(0);
@@ -1082,8 +1087,10 @@ test("a Fleet Steward-filed Operator ask posts into the chief's chat past intern
   expect(await l.events("notice.owner")).toHaveLength(1);
 
   // An ask with no owner class on that same fleet task still settles with the Steward, never the owner.
-  l.replyAs(chief, { events: calls(call("q1", "core__ask", { question: "Should the host install gocryptfs?" })) });
+  l.replyAs(chief, { events: calls(call("q1", "core__ask", { question: "Should the host install gocryptfs?" })) }, { events: answer("Asked.") });
   const ask3 = await operatorAsk("Operator ask: sudo apt-get install -y gocryptfs", "Already asked?", chief);
+  // Its run ends before the next script is set, or it would take that one's calls.
+  await l.settled(ask3);
   await until("the ask routes to the Fleet Steward", async () => (await l?.q("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [l!.ws, ask3]))?.[0]?.waiting_on?.requester?.kind === "agent");
   expect((await l.q("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [l.ws, ask3]))[0]?.waiting_on?.requester).toMatchObject({ kind: "agent", agent: steward });
   expect(await l.events("notice.owner")).toHaveLength(1);
