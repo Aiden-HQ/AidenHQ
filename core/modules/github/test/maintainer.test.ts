@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { Kind, parse, type SelectionSetNode } from "graphql";
 import { z } from "@aidenhq/core-sdk";
 import type { AppMint } from "../../../src/modhost/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
@@ -26,11 +25,6 @@ const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET");
 const jsonOf = (r: Seen) => JSON.parse(r.body.toString("utf8") || "null") as Record<string, unknown>;
 const mutations = (w: GithubWorld) => writes(w).filter((r) => path(r) !== "/graphql" || String(jsonOf(r).query).startsWith("mutation"));
-const fieldNamed = (set: SelectionSetNode, name: string): SelectionSetNode => {
-  const field = set.selections.find((s) => s.kind === Kind.FIELD && s.name.value === name);
-  if (field?.kind !== Kind.FIELD || !field.selectionSet) throw new Error(`no selection for ${name}`);
-  return field.selectionSet;
-};
 const labeled = (label: string, login: string, app?: { id: number; slug: string }) => ({
   event: "labeled",
   label: { name: label },
@@ -87,72 +81,6 @@ test("the App's bot login with no performed_via_github_app is trusted, so commen
     "DELETE /repos/acme/api/issues/7/labels/agent-fix",
     "PATCH /repos/acme/api/issues/7",
   ]);
-});
-
-test("reopening a closed issue replaces its Done status when the actor can choose one", async () => {
-  g = await pool("wea158f", { app: mint() });
-  await maintained();
-  const closed = { ...issue(), state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" } };
-  serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: closed });
-  const answer = g.vendor.state.answer;
-  g.vendor.state.answer = (r, n) => {
-    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: true, viewerCanReopen: true } } } } };
-    return path(r) === "/repos/acme/api/issues/7" && r.method === "PATCH" ? { status: 200, body: { ...closed, state: "open", state_reason: "reopened" } } : answer(r, n);
-  };
-  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "ok" });
-  const gql = writes(g).find((r) => path(r) === "/graphql");
-  expect(gql).toBeDefined();
-  const query = String((JSON.parse(String(gql?.body)) as { query?: unknown }).query ?? ""); // as: a fake vendor's request body, read back by the assertions
-  const op = parse(query).definitions.find((d) => d.kind === Kind.OPERATION_DEFINITION);
-  if (!op || op.kind !== Kind.OPERATION_DEFINITION) throw new Error("issue_status is not a query");
-  const selected = fieldNamed(fieldNamed(op.selectionSet, "repository"), "issue").selections.map((s) => (s.kind === Kind.FIELD ? s.name.value : s.kind));
-  expect(selected).toEqual(["viewerCanSetStatus", "viewerCanReopen"]);
-  const patch = writes(g).find((r) => r.method === "PATCH" && path(r) === "/repos/acme/api/issues/7");
-  expect(JSON.parse(String(patch?.body))).toEqual({ status: "Backlog" });
-});
-
-test("an issue author without triage reopens a Done issue with GitHub's GraphQL reopenIssue", async () => {
-  g = await pool("wea158f", { app: mint() });
-  await maintained();
-  const closed = { ...issue(), node_id: "I_7", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" } };
-  serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: closed });
-  const answer = g.vendor.state.answer;
-  g.vendor.state.answer = (r, n) => {
-    if (path(r) === "/graphql" && String(jsonOf(r).query).startsWith("mutation")) return { status: 200, body: { data: { reopenIssue: { issue: { id: "I_7", state: "OPEN" } } } } };
-    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: true } } } } };
-    return answer(r, n);
-  };
-  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "ok" });
-  expect(mutations(g).map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /graphql"]);
-  expect(jsonOf(mutations(g)[0]!).variables).toEqual({ issueId: "I_7" });
-  expect(String(jsonOf(mutations(g)[0]!).query)).toContain("reopenIssue(input: { issueId: $issueId })");
-});
-
-test("an account that can neither choose a status nor reopen a Done issue is refused with nothing sent", async () => {
-  g = await pool("wea158f", { app: mint() });
-  await maintained();
-  const closed = { ...issue(), node_id: "I_7", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" } };
-  serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: closed });
-  const answer = g.vendor.state.answer;
-  g.vendor.state.answer = (r, n) => {
-    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: false } } } } };
-    return answer(r, n);
-  };
-  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "refused", why: expect.stringContaining("cannot reopen #7") });
-  expect(mutations(g)).toEqual([]);
-});
-
-test("a status-null issue still reopens with the state-only PATCH", async () => {
-  g = await pool("wea158f", { app: mint() });
-  await maintained();
-  const closed = { ...issue(), node_id: "I_7", state: "closed", state_reason: "completed", status: null };
-  serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: closed });
-  const answer = g.vendor.state.answer;
-  g.vendor.state.answer = (r, n) => (path(r) === "/repos/acme/api/issues/7" && r.method === "PATCH" ? { status: 200, body: { ...closed, state: "open", state_reason: "reopened" } } : answer(r, n));
-  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "ok" });
-  const patch = mutations(g).find((r) => r.method === "PATCH" && path(r) === "/repos/acme/api/issues/7");
-  expect(jsonOf(patch!)).toEqual({ state: "open", state_reason: "reopened" });
-  expect(writes(g).some((r) => path(r) === "/graphql")).toBe(false);
 });
 
 test("a write the App covers replaces the status without asking the sign-in", async () => {

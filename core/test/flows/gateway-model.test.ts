@@ -807,6 +807,23 @@ test("an agent run on the ChatGPT plan calls the Codex backend through the gatew
   expect((await w.post("/api/v1/responses", { model: "other/model", input: "a" })).status).toBe(400);
 });
 
+test("a call made while the host has no network waits and is made again, and the run is told nothing", async () => {
+  const down = ["ENETUNREACH", "EHOSTUNREACH"];
+  const done = { type: "response.completed", response: { id: "resp_1", usage: { input_tokens: 10, output_tokens: 2 } } };
+  const w = await world({
+    agent: {},
+    provider: "chatgpt",
+    chatgpt: () => {
+      const code = down.shift();
+      if (code) throw Object.assign(new TypeError(code), { code });
+      return new Response(`data: ${JSON.stringify(done)}\n\n`, { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(await r.text()).toContain("response.completed");
+  expect(down).toEqual([]);
+});
+
 // The gateway serves a plan's box calls through the plan's adapter: an agent's Claude Code run calls Anthropic itself, and
 // its box tools (self-review) call the review models on the plan.
 test("an agent run on the Claude plan calls its box tools' models on the plan, billed to its envelope", async () => {

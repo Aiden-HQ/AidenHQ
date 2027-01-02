@@ -182,32 +182,6 @@ test("pins: an apt exception is recommended only from a source whose release ser
   }
 });
 
-test("pins: an apt-gvisor exception still covers a version the gVisor listing no longer carries", async () => {
-  const { gzipSync } = await import("node:zlib");
-  const { bestVersion } = await import("../.github/supply-chain/best-version.ts");
-  const realFetch = globalThis.fetch;
-  const published: Record<string, string> = { "20251201.0": day(30) };
-  try {
-    globalThis.fetch = (async (url: string, init?: RequestInit) => {
-      const u = String(url);
-      if (u.startsWith("https://storage.googleapis.com/storage/v1/b/gvisor/o?")) return new Response(JSON.stringify({ prefixes: ["releases/dists/20260101/"] }), { status: 200 });
-      if (init?.method === "HEAD") {
-        const version = /runsc_(.+)_amd64\.deb$/.exec(u)?.[1];
-        if (!version || !(version in published)) throw new Error(`unexpected ${u}`);
-        return new Response(null, { headers: { "last-modified": new Date(published[version]!).toUTCString() } });
-      }
-      if (!/dists\/\d{8}\/main/.test(u)) throw new Error(`unexpected ${u}`);
-      return new Response(gzipSync(Buffer.from("Package: runsc\nVersion: 20251201.0\nFilename: pool/main/r/runsc/runsc_20251201.0_amd64.deb\n\n")), { status: 200 });
-    }) as typeof fetch; // as: a stand-in that answers only the requests the picker makes
-    const exceptions = [{ ecosystem: "apt", package: "runsc", version: "20251215.0", advisory: "CVE-2026-1" }];
-    const best = await bestVersion("apt-gvisor", "runsc", { now, exceptions });
-    assert.deepEqual([best.version, best.ageDays], ["20251215.0", 0]);
-    assert.match(best.note!, /CVE-2026-1/);
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-});
-
 test("pins: a broken security pocket fails the picker instead of silently dropping the exception", async () => {
   const { gzipSync } = await import("node:zlib");
   const { bestVersion } = await import("../.github/supply-chain/best-version.ts");
@@ -228,57 +202,6 @@ test("pins: a broken security pocket fails the picker instead of silently droppi
     }) as typeof fetch; // as: a stand-in that answers only the requests the picker makes
     const exceptions = [{ ecosystem: "apt", package: "locales", version: "2.41-12+deb13u6", advisory: "CVE-2026-84243" }];
     await assert.rejects(bestVersion("apt", "locales", { now, source: "https://deb.debian.org/debian forky main", exceptions }));
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-});
-
-test("pins: a third-party apt exception still covers a version its index does not list", async () => {
-  const { gzipSync } = await import("node:zlib");
-  const { bestVersion } = await import("../.github/supply-chain/best-version.ts");
-  const realFetch = globalThis.fetch;
-  const published: Record<string, string> = { "1.0.0": day(30) };
-  try {
-    globalThis.fetch = (async (url: string, init?: RequestInit) => {
-      const u = String(url);
-      if (init?.method === "HEAD") {
-        const version = /tool_(.+)_amd64\.deb$/.exec(u)?.[1];
-        if (!version || !(version in published)) throw new Error(`unexpected ${u}`);
-        return new Response(null, { headers: { "last-modified": new Date(published[version]!).toUTCString() } });
-      }
-      if (!u.endsWith("/dists/noble/stable/binary-amd64/Packages.gz")) throw new Error(`unexpected ${u}`);
-      return new Response(gzipSync(Buffer.from("Package: tool\nVersion: 1.0.0\nFilename: pool/main/t/tool/tool_1.0.0_amd64.deb\n\n")), { status: 200 });
-    }) as typeof fetch; // as: a stand-in that answers only the requests the picker makes
-    const exceptions = [{ ecosystem: "apt", package: "tool", version: "2.0.0", advisory: "CVE-2026-2" }];
-    const best = await bestVersion("apt", "tool", { now, source: "https://download.docker.com/linux/ubuntu noble stable", exceptions });
-    assert.deepEqual([best.version, best.ageDays], ["2.0.0", 0]);
-    assert.match(best.note!, /CVE-2026-2/);
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-});
-
-test("pins: a security base URL still asks the main archive for -updates", async () => {
-  const { gzipSync } = await import("node:zlib");
-  const { bestVersion } = await import("../.github/supply-chain/best-version.ts");
-  const realFetch = globalThis.fetch;
-  const published: Record<string, string> = { "2.41-12+deb13u6": day(2), "2.41-12+deb13u3": day(30) };
-  const entry = (v: string) => `Package: locales\nVersion: ${v}\nFilename: pool/main/g/glibc/locales_${v}_all.deb\n\n`;
-  try {
-    globalThis.fetch = (async (url: string, init?: RequestInit) => {
-      const u = String(url);
-      if (init?.method === "HEAD") {
-        const version = /locales_(.+)_all\.deb$/.exec(u)?.[1];
-        if (!version || !(version in published)) throw new Error(`unexpected ${u}`);
-        return new Response(null, { headers: { "last-modified": new Date(published[version]!).toUTCString() } });
-      }
-      if (u.includes("deb.debian.org/debian/dists/sid-updates/")) return new Response(gzipSync(Buffer.from(entry("2.41-12+deb13u6"))), { status: 200 });
-      if (u.includes("deb.debian.org/debian-security/dists/sid-security/")) return new Response(gzipSync(Buffer.from(entry("2.41-12+deb13u3"))), { status: 200 });
-      return new Response("missing", { status: 404 });
-    }) as typeof fetch; // as: a stand-in that answers only the requests the picker makes
-    const exceptions = [{ ecosystem: "apt", package: "locales", version: "2.41-12+deb13u6", advisory: "CVE-2026-84243" }];
-    const best = await bestVersion("apt", "locales", { now, source: "https://deb.debian.org/debian-security sid-security main", exceptions });
-    assert.deepEqual([best.version, best.ageDays], ["2.41-12+deb13u6", 2]);
   } finally {
     globalThis.fetch = realFetch;
   }

@@ -1,6 +1,7 @@
 import { EVENT_BUDGET_MS, isPassCut, PASS_RESERVE_MS, passRead, passRoom, RetryAt, z, type Effect, type HostApi } from "@aidenhq/core-sdk";
+import { passTx } from "@aidenhq/core-sdk/official";
 import { churnWork } from "./churn-pass.ts";
-import { passTx, stashPrefix, workKey } from "./pass.ts";
+import { stashPrefix, workKey } from "./pass.ts";
 import { rerunWork } from "./upkeep.ts";
 import { DUE, problemCalls, problemsOwed } from "./upgrade.ts";
 

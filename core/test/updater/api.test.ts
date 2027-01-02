@@ -401,6 +401,43 @@ test("the night's filing is judged again under the lock for the verified release
   expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: true })).body).toMatchObject({ error: "not_due", why: "waiting for the night window" });
 });
 
+test("a release that waited through a night the host slept through installs once nothing runs; a night awake changes nothing", async () => {
+  const day = (d: number, t: string) => Date.parse(`2026-12-${d}T${t}:00Z`);
+  let busy = 1;
+  const m = fake({ start: day(10, "16:00"), http: (url) => (url.endsWith("/v1/busy") ? { status: 200, body: JSON.stringify({ busy }) } : undefined) });
+  await m.store.write(state("good", { to: PREVIOUS, from: null, settled: true }));
+  const ran: string[] = [];
+  const api = createApi({
+    ...m.w.api,
+    available: () => ({ release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: {} }),
+    verify: async () => ({ manifest: TARGET, sha256: SHA }),
+    upgrade: async (to) => (ran.push(to.release), state("good", { to: PREVIOUS, from: null, settled: true })),
+  });
+  const night = async () => ((await (await api.fetch(new Request("http://updater/status"))).json()) as { night: { due: boolean; why: string } }).night;
+  const file = () => api.fetch(new Request("http://updater/update", { method: "POST", body: JSON.stringify({ release: TARGET.release, review, nightly: true }) }));
+  const awake = (from: number, to: number) => {
+    for (m.clock.t = from; m.clock.t <= to; m.clock.t += 60_000) m.w.night.tick();
+  };
+  // Awake for the night, busy or not: the day after waits for the next window, as ever.
+  awake(day(10, "16:00"), day(11, "09:00"));
+  expect(await night()).toMatchObject({ due: false, why: "waiting for the night window" });
+  // Asleep through the next one but for two short wakes: due once nothing runs.
+  awake(day(11, "09:00"), day(11, "18:00"));
+  awake(day(12, "02:10"), day(12, "02:12"));
+  awake(day(12, "03:10"), day(12, "03:12"));
+  m.clock.t = day(12, "09:00");
+  expect(await night()).toMatchObject({ due: false, why: "this host was asleep for the night window: waiting until nothing runs" });
+  expect((await file()).status).toBe(409);
+  busy = 0;
+  expect(await night()).toMatchObject({ due: true });
+  expect((await file()).status).toBe(202);
+  await api.idle();
+  expect(ran).toEqual([TARGET.release]);
+  // That night is made up for, whatever came of it: a later release waits for a night of its own.
+  m.clock.t = day(12, "15:00");
+  expect(await night()).toMatchObject({ due: false, why: "waiting for the night window" });
+});
+
 test("a spent GitHub budget answers 429 with the reset time; the kernel's loop checks again then, not an hour later", async () => {
   // The real error: the updater's own GitHub source answering 429 to a check.
   const limited = async () => {

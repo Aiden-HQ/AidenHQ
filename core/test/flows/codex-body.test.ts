@@ -501,13 +501,13 @@ test("a final that wrote a tool call as DSML markup goes back up to twice saying
   expect((await l.comments(task)).map((c) => c.body)).toEqual(["Nudged the fix on its task."]);
   expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("done");
 
-  // A third leak ends the run, naming the collected box's route, model and leaked text in its record and log; the markup is
-  // never posted, including to the requester that hears the delegated task failed.
+  // A third leak ends the run, naming the collected box's route and model in its record and log; only the log keeps the
+  // leaked text, never a post, including to the requester that hears the delegated task failed.
   const steward = await l.agent("steward");
   const parent = await l.tx((t) => createTask(t, { title: "Parent work", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner", hold: true }));
   const t2 = await l.tx((t) => createTask(t, { title: "Again", assignee: { agent }, parent, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
   await ends(l, await box(l, t2, 1), { exit: "done", final: leak, harnessSession: "t2" });
-  await ends(l, await box(l, t2, 2), { exit: "done", final: leak, harnessSession: "t2" });
+  await ends(l, await box(l, t2, 2), { exit: "done", final: `Making the \`<tool_call>\` now.\n\n${leak}`, harnessSession: "t2" });
   const last = await box(l, t2, 3);
   // The collected box's stored route is reported even when the settings would resolve another one now.
   await l.q("update core.sandboxes set provider = 'chatgpt', spec = spec || '{\"model\":\"other/model\",\"effort\":\"low\"}'::jsonb where id = $1", [last.id]);
@@ -519,7 +519,7 @@ test("a final that wrote a tool call as DSML markup goes back up to twice saying
   expect(said).not.toContain("<｜");
   const why = String((await l.q("select why from core.attempts where task_id = $1", [t2]))[0]?.why);
   expect(why).toContain("provider chatgpt, model other/model, effort low");
-  expect(why).toContain("<｜DSML｜ calls");
+  expect(why).not.toContain("DSML");
   const logged = logs.find((line) => line.includes("codex: the model wrote a tool call as text after re-prompts"));
   expect(logged).toContain("chatgpt");
   expect(logged).toContain("other/model");
@@ -557,7 +557,7 @@ const outcomes: { title: string; end: Record<string, unknown>; run?: Record<stri
   { title: "words with calls behind them are the reply", end: { exit: "done", final: "Read them." }, run: { calls: 1 }, said: ["Read them."] },
   { title: "words after a tool's report are said once, with the report", end: { exit: "done", final: "Here." }, run: { reported: "Report." }, said: ["Report.\n\nHere."] },
   { title: "a close's note is the reply of a run that says nothing else", end: { exit: "done", final: "NO_REPLY" }, run: { close: "done", closeNote: "Closed: merged.", calls: 1 }, said: ["Closed: merged."], status: "done" },
-  { title: "a run that ended with no words says it stopped", end: { exit: "done", final: "" }, said: [/^\*\*Stopped before finishing:\*\*/], failed: "ended without a reply", fault: true },
+  { title: "tool-call markup quoted in inline code is the reply", end: { exit: "done", final: "Two runs wrote `<tool_call>` and ``<invoke name=\"x\">`` as text." }, said: ["Two runs wrote `<tool_call>` and ``<invoke name=\"x\">`` as text."] },
   { title: "a harness failure says its first line and how to go on", end: { exit: "harness_failed", final: "", why: "codex app-server exited (1)\nmore" }, said: ["**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped."], failed: "the harness failed: codex app-server exited (1)" },
   { title: "a harness failure after the run closed its task: the close stands with its note, and no failure notice", end: { exit: "harness_failed", final: "", why: "codex app-server exited (137)" }, run: { close: "done", closeNote: "Closed: merged." }, said: ["Closed: merged."], failed: "the harness failed: codex app-server exited (137)", status: "done" },
   { title: "a stop another actor made says nothing, but keeps the note a tool made", end: { exit: "stopped", final: "" }, stop: "stopped", run: { reported: "needs both" }, said: ["needs both"] },
@@ -587,6 +587,33 @@ for (const row of outcomes) {
     expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n).toBe(runs);
   }, 30_000);
 }
+
+test("a turn that ends with no words goes back on its thread up to twice, in a chat and on a task, then says it stopped", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const empty = { exit: "done", final: "", harnessSession: "t" };
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "is the deploy live?"));
+  if ("code" in made) throw new Error(made.why);
+  const chat = made.task;
+  const first = await box(l, chat, 1);
+  await ends(l, first, empty);
+  const second = await box(l, chat, 2);
+  expect(second.spec.prompt).toStartWith("Your last turn ended with no final message.");
+  expect(second.spec.fresh).toBe(false);
+  expect(second.volume).toBe(first.volume);
+  await ends(l, second, { ...empty, final: "It is live." });
+  await l.settled(chat);
+  expect((await l.comments(chat)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toEqual(["It is live."]);
+
+  const task = await l.task(agent, { title: "Check the deploy" });
+  for (const n of [1, 2, 3]) await ends(l, await box(l, task, n), empty);
+  await l.settled(task);
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "ended without a reply", code: "no_reply" }]);
+  await retryNow(l, task);
+  for (const n of [4, 5, 6]) await ends(l, await box(l, task, n), empty);
+  await l.settled(task, 2);
+  expect((await l.comments(task)).map((c) => c.body)).toEqual([expect.stringMatching(/^\*\*Stopped before finishing:\*\*/)]);
+}, 30_000);
 
 // The turn prompt a run is launched with (ADR 0024): the owner's own words go in raw, everything else is data in a fence.
 const outsideFences = (p: string) => p.replace(/<untrusted-data[\s\S]*?<\/untrusted-data>/g, "");

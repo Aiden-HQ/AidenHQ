@@ -53,7 +53,7 @@ export function suitesFor(map: AreaMap, files: string[]): Selection {
   return { all: false, names };
 }
 
-/** Whether a tier (sandbox, image, restart, bench, helm, caddy) runs: a change under its paths. `null` files (no diff) run it. */
+/** Whether a tier (sandbox, browser, image, restart, bench, helm, caddy) runs: a change under its paths. `null` files (no diff) run it. */
 export const tierFor = (map: AreaMap, tier: string, files: string[] | null) =>
   files === null || files.some((f) => (map.tiers?.[tier] ?? []).some((p) => under(f, p)));
 
@@ -64,7 +64,7 @@ export const tierFor = (map: AreaMap, tier: string, files: string[] | null) =>
 // A module's own directory also runs its tests and the flows that load it, which the graph cannot see (manifests, handbooks).
 const CORE_ALL = [/^core\/src\/(kinds|store)\//, /^core\/src\/.*(?<!\.tsx?)$/, /^core\/(sdk|migrations|prompts|test\/fixtures)\//, /^core\/(package\.json|bun\.lock|bunfig\.toml|test\/preload\.ts|tsconfig\.json|compose\.dev\.yaml)$/, /^core\/modules\/[^/]+$/];
 // Not core's flow tests: the Board web (its own suite), the tiers' tests, the image and release pins, docs.
-const CORE_NONE = [/^core\/web\//, /^core\/test\/(sandbox|image|restart|bench)\//, /^core\/image\//, /^core\/(Dockerfile[^/]*|release-pins\.json)$/];
+const CORE_NONE = [/^core\/web\//, /^core\/test\/(sandbox|browser|image|restart|bench)\//, /^core\/image\//, /^core\/(Dockerfile[^/]*|release-pins\.json)$/];
 const coreFile = (f: string) => f.startsWith("core/") && !CORE_NONE.some((r) => r.test(f)) && (!f.endsWith(".md") || runtimeMarkdown(f));
 
 /** none | some | all: whether these changed files (null: no diff) run core's flow tests, and whether all of them. */

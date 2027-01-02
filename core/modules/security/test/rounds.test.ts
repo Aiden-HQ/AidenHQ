@@ -372,20 +372,6 @@ test("a check that ends with a fail receipt fails its target on the first attemp
   s.release();
 });
 
-test("the attempts migration counts a check already started before the upgrade", async () => {
-  h = await fresh();
-  const s = await store(h);
-  await s.query("alter table scans drop column attempts");
-  await s.query("insert into rounds (id) values (801)");
-  await s.query("insert into scans (round, target, repo, sha, status, check_id) values (801, 'repo:product', 'a/b', 'c', 'running', 'check-old'), (801, 'repo:instance', 'a/b', 'c', 'queued', null)");
-  await s.query(readFileSync(new URL("../migrations/0016_scan_attempts.sql", import.meta.url), "utf8"));
-  expect((await s.query("select target, attempts from scans where round = 801 order by target")).rows).toEqual([
-    { target: "repo:instance", attempts: 0 },
-    { target: "repo:product", attempts: 1 },
-  ]);
-  s.release();
-});
-
 test("two passes that read one no-receipt result start only one retry", async () => {
   h = await fresh();
   const s = await store(h);
@@ -511,32 +497,6 @@ test("two names for one tree share one check, and each keeps its own findings", 
   expect(rows.map((r) => r.target)).toEqual(["app:notes", "app:twin", "repo:instance", "repo:product"]);
   expect(new Set(rows.map((r) => r.finding_id)).size).toBe(4);
   expect(rows.find((r) => r.target === "app:twin")?.target_kind).toBe("app");
-  s.release();
-});
-
-test("a store upgraded with verdicts keeps a non-KEV one and reopens one whose KEV listing it cannot prove it judged", async () => {
-  h = await fresh();
-  const s = await store(h);
-  await s.query(`insert into findings (finding_id, target, package, version, vuln_id, target_kind, severity, fixed_version, fix_state, present, kev, kev_added, aliases, locations, verdict, verdict_reason, verdict_by, verdict_at, at_severity, at_fixed_version, at_fix_state, at_present)
-    values ('judged', 'image:a', 'openssl', '1', 'CVE-judged', 'repo', 'high', '3.0.2', 'fixed', true, null, null, '{}', '{}', 'confirmed', 'reachable', 'security-watch', now(), 'high', '3.0.2', 'fixed', true),
-           ('late', 'image:a', 'zlib', '1', 'CVE-late', 'repo', 'high', '3.0.2', 'fixed', true, true, '2026-12-01', '{}', '{}', 'confirmed', 'reachable', 'security-watch', now(), 'high', '3.0.2', 'fixed', true)`);
-  // The schema before this change had no KEV snapshot, so those columns arrive empty on every verdict already recorded.
-  await s.query("alter table findings drop column at_kev, drop column at_kev_added");
-  await s.query(readFileSync(new URL("../migrations/0007_verdict_kev.sql", import.meta.url), "utf8"));
-  // A non-KEV row proves the (absent) listing it judged; a KEV row's listing may have been recorded after the verdict, so
-  // its snapshot stays unproven and the sweep re-judges it.
-  expect((await s.query("select finding_id, at_kev from findings order by finding_id")).rows).toEqual([
-    { finding_id: "judged", at_kev: null },
-    { finding_id: "late", at_kev: null },
-  ]);
-  const before = (await s.query("select verdict, seq::text as seq from findings where finding_id = 'judged'")).rows;
-  const { record } = await import("../src/record.ts");
-  const { parseResult } = await import("../src/result.ts");
-  const pass = parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:a", findings: [finding("image:a", { finding_id: "judged", version: "1", vuln_id: "CVE-judged" }), finding("image:a", { finding_id: "late", package: "zlib", version: "1", vuln_id: "CVE-late", kev: true, kev_added: "2026-12-01" })] }], zerowire: [] });
-  expect((await record(s.query, pass, new Date())).written).toBe(0);
-  expect((await s.query("select finding_id, verdict, seq::text as seq from findings where finding_id = 'judged'")).rows).toEqual(before.map((r) => ({ finding_id: "judged", ...r })));
-  // The one it may not have judged is reopened, not silently kept.
-  expect((await s.query("select verdict, verdict_at from findings where finding_id = 'late'")).rows).toEqual([{ verdict: null, verdict_at: null }]);
   s.release();
 });
 

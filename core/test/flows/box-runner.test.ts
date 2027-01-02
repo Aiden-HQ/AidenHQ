@@ -658,6 +658,19 @@ test("a turn starts only once the kernel serves the run's tools: it waits throug
   }
 }, 30_000);
 
+test("a host sleep takes nothing from a run's time", async () => {
+  busy = 1;
+  const real = Date.now;
+  const deadline = new Date(real() + 30_000);
+  // The wall clock jumps on the wake; the monotonic one stood still.
+  Date.now = () => real() + 8 * 3_600_000;
+  try {
+    await mcpReady(KERNEL, "tok", { deadline, abort: new AbortController().signal, progress() {} });
+  } finally {
+    Date.now = real;
+  }
+}, 30_000);
+
 test("a kernel killed while it answers a box's first ask costs the run nothing: the box asks again", async () => {
   let asks = 0;
   const kernel = createServer((req, res) => (++asks === 1 ? void req.socket.destroy() : void res.writeHead(200, { [KERNEL_ANSWER]: "1" }).end("{}")));

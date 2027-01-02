@@ -81,25 +81,6 @@ export type ReviewWorld = HostWorld;
 
 type FileStat = { filename: string; previous_filename?: string; additions: number; deletions: number; patch?: string };
 
-type CheckStartGate = { promise: Promise<void>; release: () => void };
-const checkStartGates = new WeakMap<HostWorld, CheckStartGate>();
-
-/** Holds every `checks.run` until `releaseCheckStarts(h)`: how a journey keeps a claimed run before its check is laid. */
-export function holdCheckStarts(h: HostWorld): void {
-  if (checkStartGates.has(h)) throw new Error("checks.run is already held");
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => (release = resolve));
-  checkStartGates.set(h, { promise, release });
-}
-
-/** Lets the held `checks.run` calls continue. */
-export function releaseCheckStarts(h: HostWorld): void {
-  const gate = checkStartGates.get(h);
-  if (!gate) return;
-  checkStartGates.delete(h);
-  gate.release();
-}
-
 /** `files`: what the github stand-in answers for every PR (the module reads them to classify the head), or a JSON file's path read at each call, keyed `<repo>#<number>`; `pr`: its github_issue_read answer. */
 async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<ReviewWorld> {
   const h = await bootReviewWorld();
@@ -109,8 +90,6 @@ async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] 
 
 /** A file's journeys share one world: the same arguments as `reviewWorld`, applied to a world `sharedWorld` has put back (`sharedWorld(bootReviewWorld, resetReviewWorld)`). */
 export async function resetReviewWorld(h: ReviewWorld, settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<void> {
-  // A failed journey's held start stays suspended rather than resuming after the next journey's reset.
-  checkStartGates.delete(h);
   seen.delete(h);
   // The module's tick heals PRs by itself each minute: a journey delivers it when it means to (`tick`), never at random.
   await h.core.store.pool.query("update core.module_ticks set next_at = 'infinity' where module = 'code-review'");
@@ -134,11 +113,7 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
   bindCheckFns(h.host, {
     store, ws: h.ws, codeHost: reach,
     checks: {
-      run: async (b) => {
-        const gate = checkStartGates.get(h);
-        if (gate) await gate.promise;
-        return runCheck(store, b, { limits });
-      },
+      run: (b) => runCheck(store, b, { limits }),
       result: checkResult,
       verify: (r, b) => verifyReceipt(SIGNER, r, b),
       kept: async () => undefined,

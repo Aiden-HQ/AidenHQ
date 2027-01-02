@@ -101,4 +101,4 @@ talks (about 100 ms of sound above -45 dB, so steady loud noise counts as talkin
 
 All code that knows Meet's page is in `service/src/meet/`. It looks for stable attributes first, then structure, then the icon's name, which is the same
 in every language, and English words last. A page it does not recognise ends the call as `page_changed`.
-`core/test/sandbox/calls-meet.test.ts` runs the image against a pretend Meet, so it proves the service and not Meet's page of today.
+`core/test/browser/calls-meet.test.ts` runs the image against a pretend Meet, so it proves the service and not Meet's page of today.

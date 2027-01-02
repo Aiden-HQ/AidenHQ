@@ -253,7 +253,7 @@ function memVault(): Vault {
  * them filed during the window only as the replay files it), the team, and, when the agent's module runs live, that module.
  * `run` replays one case's inputs on it; cases run in recorded order on the state the earlier ones left.
  */
-export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
+async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
   const first = cases[0];
   if (!first) throw new Error("replay: no case");
   const db = await d.databases.create();
@@ -692,7 +692,7 @@ export async function replayWindow(d: ReplayDeps, cases: readonly EvalCase[]): P
 }
 
 /** The window's cases on an open world, in order, with the world's tasks and the module's own state after each. */
-export async function runWindow(w: Pick<Awaited<ReturnType<typeof openReplay>>, "prepare" | "run" | "state" | "observe">, cases: readonly EvalCase[]): Promise<Window> {
+async function runWindow(w: Pick<Awaited<ReturnType<typeof openReplay>>, "prepare" | "run" | "state" | "observe">, cases: readonly EvalCase[]): Promise<Window> {
   const out: Window = { runs: [], start: await w.state(), before: {}, after: {}, end: [], alerts: {}, own: {} };
   let stopped = false;
   for (const c of cases) {

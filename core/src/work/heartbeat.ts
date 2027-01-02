@@ -74,6 +74,22 @@ export async function kernelHeartbeat(q: Pick<Tx, "query">, ws: string, now: Dat
   return { at: row.data.at, boot: row.data.boot, uptimeMs: row.data.uptime_ms, writersAt: row.data.writers_at, suspends: row.data.suspends, bootGaps: row.data.boot_gaps, stalls: row.data.stalls };
 }
 
+/**
+ * How much of [from, now] the host may have slept through: the recorded gaps, the one since the last beat that its next beat will
+ * record (a wake's first pass runs before that beat), and all before the kept marks, since a sleep there is no longer known.
+ */
+export async function sleptMs(q: Pick<Tx, "query">, ws: string, from: Date, now: Date): Promise<number> {
+  const hb = await kernelHeartbeat(q, ws, now);
+  if (!hb) return 0;
+  const to = now.getTime();
+  const known = Math.max(from.getTime(), Math.min(to, hb.at.getTime() - HEARTBEAT_KEEP_MS));
+  const sinceBeat = to - hb.at.getTime();
+  // A restart sends uptime back down: the whole time since the last beat is then unobserved.
+  const unrecorded = Math.min(sinceBeat, sinceBeat - (process.uptime() * 1000 - hb.uptimeMs));
+  const slept = gapMs([...hb.suspends, ...hb.bootGaps], known, to) + (unrecorded > SUSPEND_GRACE_MS ? unrecorded : 0);
+  return known - from.getTime() + Math.min(slept, to - known);
+}
+
 /** Non-idle time inside [from, to] from `[at - ms, at]` spans; consecutive beats make the spans non-overlapping. */
 export function gapMs(gaps: readonly Gap[], from: number, to: number): number {
   let ms = 0;

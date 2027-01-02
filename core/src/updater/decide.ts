@@ -335,7 +335,7 @@ export function preflight(z: Sizes): { ok: true } | { ok: false; why: string } {
 /** Hours of the owner's day, from inclusive to exclusive. */
 export type Hours = { from: number; to: number };
 /** The update night: from 02:00 up to 05:00. */
-const NIGHT: Hours = { from: 2, to: 5 };
+export const NIGHT: Hours = { from: 2, to: 5 };
 
 /** Whether `now` falls in `h` on a clock set to `tz` (an unknown zone reads as UTC). One reader for the update night and the reboot window. */
 export function inHours(now: Date | number, tz: string, h: Hours): boolean {
@@ -369,17 +369,20 @@ export function chainOf(c: Chain | null, s: UpdaterState | null, now: Date): Cha
 }
 
 /** Whether the updater files an update now (`/status.night`), and why not: the owner's auto-update and timezone as last pushed, the
- * window, the waiting release's own failure here, and the chain the last run left open (`chainOf`). `owner`: the next hop is the
+ * window (or, when this host slept through a whole one, the first time nothing runs: `missed`, night.ts), the waiting release's
+ * own failure here, and the chain the last run left open (`chainOf`). `owner`: the next hop is the
  * owner's Update now, which auto-update does not gate. The kernel's review and refusals come after; Update now never asks this. */
 // `off`: automatic updates are off. `retry_requires_owner`: the waiting release failed here and the night will not file it again, whatever the hour (only Update now).
 type Night = { due: boolean; why: string; window: Hours; timezone: string; owner: boolean; retry_requires_owner?: true; off?: true };
-export function night(o: { auto: boolean; timezone: string; now: Date; available: string | null; failed: string | null; retry: { release: string; attempts: number; after: string } | null; chain: "night" | "owner" | null }): Night {
+export function night(o: { auto: boolean; timezone: string; now: Date; available: string | null; failed: string | null; retry: { release: string; attempts: number; after: string } | null; chain: "night" | "owner" | null; missed?: "idle" | "busy" | null }): Night {
   const a = o.available;
   const spent = o.auto && a !== null && o.failed === a && (o.retry?.release !== a || o.retry.attempts >= NIGHT_RETRIES);
   const out = (due: boolean, why: string, owner = false): Night => ({ due, why, window: NIGHT, timezone: o.timezone, owner, ...(spent && !due ? { retry_requires_owner: true as const } : {}), ...(o.auto ? {} : { off: true as const }) });
   if (o.chain === "owner") return out(true, "continuing the owner's Update now to the newest release", true);
   if (!o.auto) return out(false, "automatic updates are off");
-  if (o.chain !== "night" && !inHours(o.now, o.timezone, NIGHT)) return out(false, "waiting for the night window");
+  const open = o.chain === "night" || inHours(o.now, o.timezone, NIGHT);
+  if (!open && !o.missed) return out(false, "waiting for the night window");
+  if (!open && o.missed === "busy") return out(false, "this host was asleep for the night window: waiting until nothing runs");
   // Only a release that failed before anything was switched is re-filed, once its backoff has passed and under the cap; any other
   // failure, and one past the cap, waits for Update now.
   if (a && o.failed === a) {
@@ -387,5 +390,5 @@ export function night(o: { auto: boolean; timezone: string; now: Date; available
     if (o.retry.attempts >= NIGHT_RETRIES) return out(false, `${a} failed before anything was switched ${o.retry.attempts} times: waiting for Update now`);
     if (!retryDue(o.retry, o.now)) return out(false, "waiting for the retry backoff");
   }
-  return out(true, o.chain === "night" ? "continuing the night's updates to the newest release" : "the night window is open");
+  return out(true, o.chain === "night" ? "continuing the night's updates to the newest release" : open ? "the night window is open" : "this host was asleep for the night window, and nothing runs now");
 }

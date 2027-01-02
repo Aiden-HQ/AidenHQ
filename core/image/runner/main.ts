@@ -4,6 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } fr
 import { join } from "node:path";
 import { type ProgressFact, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
 import { runAgent } from "./agent.ts";
+import { awakeNow } from "./clock.ts";
 import { BundleUnavailable } from "./clone.ts";
 import { isHarness, lineSink, redact, type Harness } from "./harness.ts";
 import { claude } from "./harness-claude.ts";
@@ -23,7 +24,7 @@ class Failed extends Error {}
 // The one absolute deadline for the whole session, set once the spec is read.
 let DEADLINE = new Date(0);
 const ABORT = new AbortController();
-const budget = () => Math.max(1000, DEADLINE.getTime() - Date.now() - 5_000);
+const budget = () => Math.max(1000, DEADLINE.getTime() - awakeNow() - 5_000);
 
 // The seam: the image's own adapters, or the module a deployment names (the sandbox tests' fake).
 async function loadHarness(spec: SessionSpec, module: string | undefined): Promise<Harness> {
@@ -82,7 +83,7 @@ async function main() {
   process.on("SIGTERM", () => ABORT.abort());
   const deadline = new Date(spec.deadlineAt);
   DEADLINE = deadline;
-  const margin = Math.min(MARGIN_MS, Math.max(0, deadline.getTime() - Date.now()) / 4);
+  const margin = Math.min(MARGIN_MS, Math.max(0, deadline.getTime() - awakeNow()) / 4);
   return agentMain(spec, new Date(deadline.getTime() - margin));
 }
 

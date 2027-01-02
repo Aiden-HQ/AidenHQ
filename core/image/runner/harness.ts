@@ -3,6 +3,7 @@ import { chmodSync, closeSync, constants, cpSync, existsSync, fstatSync, mkdirSy
 import { join } from "node:path";
 import { z } from "zod";
 import { KERNEL_ANSWER, KERNEL_WAIT_MS, redactTokens, SANDBOX_ENDED, type ProgressFact, type SessionSpec } from "../../launcher/protocol.ts";
+import { awakeNow } from "./clock.ts";
 import { killGroup } from "./proc.ts";
 import { clip } from "./steps.ts";
 
@@ -123,7 +124,7 @@ export function startProcess(argv: string[], o: HarnessOpts & { cwd: string; env
     killGroup(child.pid, "SIGTERM");
     killer ??= setTimeout(() => killGroup(child.pid, "SIGKILL"), KILL_GRACE_MS);
   };
-  const timer = setTimeout(() => ((timedOut = true), stop()), Math.max(0, o.deadline.getTime() - Date.now()));
+  const timer = setTimeout(() => ((timedOut = true), stop()), Math.max(0, o.deadline.getTime() - awakeNow()));
   o.abort.addEventListener("abort", stop, { once: true });
   let buf = "";
   child.stdout?.setEncoding("utf8");
@@ -219,7 +220,7 @@ export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts):
 }
 
 async function listenerAnswers(kernelUrl: string, o: HarnessOpts): Promise<"up" | "ended" | "gone"> {
-  while (!o.abort.aborted && Date.now() < o.deadline.getTime()) {
+  while (!o.abort.aborted && awakeNow() < o.deadline.getTime()) {
     // Any answer the kernel itself gave means the listener is back, a refusal too, except that this box's session is over; a proxy's
     // or the launcher's own answer is not the kernel.
     const said = await fetch(`${kernelUrl}/api/v1/models`, { headers: { authorization: `Bearer ${o.token}` }, signal: AbortSignal.timeout(10_000) }).then(
@@ -245,7 +246,7 @@ export async function mcpReady(url: string, token: string, o: { deadline: Date; 
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aidenhq-runner", version: "1" } } });
   for (let said = false; ; said = true) {
     if (o.abort.aborted) throw new Error("the run was stopped before its tools were served");
-    const left = o.deadline.getTime() - Date.now();
+    const left = o.deadline.getTime() - awakeNow();
     if (left <= 0) throw new Error("the kernel never served this run's tools");
     // Outwait the launcher's hold so its terminal 502 reaches this check instead of aborting as another retry.
     const signal = AbortSignal.any([o.abort, AbortSignal.timeout(Math.min(left, MCP_ASK_MS))]);

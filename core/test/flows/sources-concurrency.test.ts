@@ -40,7 +40,7 @@ test("more than ten concurrent non-empty source pages commit on the default pool
       expect(firstDue).not.toBe("timeout");
       // Wait until every page reached the head lock wait: only the one holding the page lane may be parked on it.
       const headWaiters = async () =>
-        Number((await s.w.db.owner.pool.query("select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and state = 'active' and query ilike '%events.heads%'")).rows[0].n);
+        Number((await s.w.db.owner.pool.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and state = 'active' and query ilike '%events.heads%'")).rows[0].n);
       const fetched = () => s.vendor.log.filter((l) => l.startsWith("fetch:")).length;
       await until("the pages to queue at the head", async () => {
         const waiters = await headWaiters();

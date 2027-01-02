@@ -3,6 +3,7 @@ import { statfsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { type AppStats, Hint, LABEL, endedLine } from "./protocol.ts";
+import { sleptSince } from "./slept.ts";
 import { type Box, type Ended, type ExecStream, type LaunchInputs, Problem, type Runtime, RuntimeFailed, SCRIPT_INPUT, type Volumes } from "./runtime.ts";
 
 export type Result = { exitCode: number | null; timedOut: boolean; stdout: string; stderr: string };
@@ -89,7 +90,8 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
         id,
         gen,
         kind: l[LABEL.kind] ?? "",
-        deadline: l[EXTRA.deadline] ? Number(l[EXTRA.deadline]) : null,
+        // Its time limit is the host's awake time, like an agent run's: a sleep while it ran moves it on.
+        deadline: l[EXTRA.deadline] ? Number(l[EXTRA.deadline]) + (created ? 0 : sleptSince(Date.parse(x.State.StartedAt), running ? undefined : Date.parse(x.State.FinishedAt))) : null,
         config: l[EXTRA.config] ?? null,
         image: l[EXTRA.image] ?? null,
         service: l[EXTRA.service] ?? null,

@@ -24,6 +24,8 @@ export type Engine = {
   cancel(tx: Tx, runId: string): Promise<void>;
 };
 
+/** When a wait gives up; a function is read again once its time passes, since a host sleep can move it on. */
+export type Expiry = Date | (() => Promise<Date>);
 type WaitKind = "reply" | "decision" | "delivery" | "sandbox";
 /** The durable name a run waits on and a signal wakes: every retry and successor of the work item finds it by these bytes. */
 export const waitName = (origKey: string, kind: WaitKind, name: string): `${string}:${WaitKind}:${string}` => `${origKey}:${kind}:${name}`;
@@ -34,7 +36,7 @@ export type StepCtx = {
   final: boolean;
   origKey: string;
   step<T>(name: string, fn: () => Promise<T>): Promise<T>;
-  waitFor<T>(name: string, o: { kind: WaitKind; expiresAt?: Date; schema: z.ZodType<T> }): Promise<T | "expired">;
+  waitFor<T>(name: string, o: { kind: WaitKind; expiresAt?: Expiry; schema: z.ZodType<T> }): Promise<T | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
   heartbeat(): Promise<void>;
 };
@@ -216,17 +218,23 @@ function stepCtx(t: TaskContext, claim: ClaimedTask, origKey: string, fence: Fen
   };
 }
 
-async function waitFor<T>(t: TaskContext, fence: Fence, origKey: string, name: string, o: { kind: WaitKind; expiresAt?: Date; schema: z.ZodType<T> }): Promise<T | "expired"> {
+async function waitFor<T>(t: TaskContext, fence: Fence, origKey: string, name: string, o: { kind: WaitKind; expiresAt?: Expiry; schema: z.ZodType<T> }): Promise<T | "expired"> {
   const stepName = `${o.kind}:${name}`;
   // Absurd stores no checkpoint for a timeout, so a replay would wait again; this marker makes expiry final.
   const expired = await fence.lookup(() => t.beginStep<boolean>(`${stepName}:expired`));
   if (expired.done) return "expired";
-  const timeout = o.expiresAt === undefined ? undefined : Math.max(0, Math.ceil((o.expiresAt.getTime() - Date.now()) / 1000));
-  try {
-    const payload = await fence.call(() => t.awaitEvent(waitName(origKey, o.kind, name), timeout === undefined ? { stepName } : { stepName, timeout }));
-    return o.schema.parse(payload);
-  } catch (err) {
-    if (!(err instanceof TimeoutError)) throw err;
+  const moves = typeof o.expiresAt === "function" ? o.expiresAt : undefined;
+  for (;;) {
+    const at = typeof o.expiresAt === "function" ? await o.expiresAt() : o.expiresAt;
+    const timeout = at === undefined ? undefined : Math.max(0, Math.ceil((at.getTime() - Date.now()) / 1000));
+    try {
+      const payload = await fence.call(() => t.awaitEvent(waitName(origKey, o.kind, name), timeout === undefined ? { stepName } : { stepName, timeout }));
+      // Waited on again in the claim its timeout woke, Absurd tells that timeout once more, as no payload.
+      if (!moves || payload !== null) return o.schema.parse(payload);
+    } catch (err) {
+      if (!(err instanceof TimeoutError)) throw err;
+    }
+    if (moves && (await moves()).getTime() > Date.now()) continue;
     await fence.call(() => t.completeStep(expired, true));
     return "expired";
   }

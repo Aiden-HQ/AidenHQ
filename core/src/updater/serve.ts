@@ -108,6 +108,7 @@ export async function serve(): Promise<void> {
     every("updater: watching /live", MIN, w.health.live),
     every("updater: watching the services", MIN, w.health.services),
     every("updater: the idle reboot check", MIN, () => w.reboot.step()),
+    every("updater: watching for a missed night", MIN, async () => w.night.tick()),
     every("updater: converging deferred host packages", MIN, w.convergePackages),
     every("updater: making Grafana's Viewer token", GRAFANA_TOKEN_MS, async () => {
       const line = await w.grafanaToken();

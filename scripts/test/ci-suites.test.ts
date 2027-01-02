@@ -31,7 +31,7 @@ test("shared roots run every core flow test; a diff that can't be computed does 
   assert.equal(coreScope(map, ["core/src/work/loop.ts"]), "some");
   assert.equal(coreScope(map, null), "all");
   assert.ok(all.includes("test/schedule.test.ts") && all.includes("test/flows/phase5-gate.test.ts"));
-  assert.ok(!all.some((f) => f.startsWith("test/sandbox/") || f.startsWith("test/restart/") || f.startsWith("modules/apps-platform/starter/") || f.startsWith("modules/ci/template/test/")));
+  assert.ok(!all.some((f) => f.startsWith("test/sandbox/") || f.startsWith("test/browser/") || f.startsWith("test/restart/") || f.startsWith("modules/apps-platform/starter/") || f.startsWith("modules/ci/template/test/")));
 });
 
 test("a module change runs its own tests, the flows that load it and the upgrade guards, not another module's", () => {
@@ -61,18 +61,33 @@ test("the slow tiers run only for their own paths; the restart tests also for th
   assert.equal(coreScope(map, ["core/test/sandbox/gate.test.ts", "core/Dockerfile"]), "none");
 });
 
-test("every test helper the restart tests import is under the restart tier's paths", () => {
-  const core = `${root}core`, seen = new Set<string>(), queue = readdirSync(join(core, "test/restart")).map((f) => `test/restart/${f}`);
+/** The `.ts` files under a test folder and everything under `within` they import, core-relative. */
+function imported(folder: string, within = "") {
+  const core = `${root}core`, seen = new Set<string>(), queue = readdirSync(join(core, folder)).map((f) => `${folder}/${f}`);
   while (queue.length) {
     const f = queue.pop()!;
     if (seen.has(f) || !/\.ts$/.test(f)) continue;
     seen.add(f);
     for (const m of readFileSync(join(core, f), "utf8").matchAll(/(?:from|import\()\s*"(\.[^"]+)"/g)) {
       const p = normalize(join(dirname(f), m[1]!));
-      if (p.startsWith("test/")) queue.push(p);
+      if (p.startsWith(within)) queue.push(p);
     }
   }
-  for (const f of seen) assert.equal(tierFor(map, "restart", [`core/${f}`]), true, f);
+  return seen;
+}
+
+test("every test helper the restart tests import is under the restart tier's paths", () => {
+  for (const f of imported("test/restart", "test/")) assert.equal(tierFor(map, "restart", [`core/${f}`]), true, f);
+});
+
+test("the browser tier covers what its tests import and what their image copies, and not the module's kernel side", () => {
+  for (const f of imported("test/browser")) assert.equal(tierFor(map, "browser", [`core/${f}`]), true, f);
+  const ignore = readFileSync(`${root}core/modules/browser/service/Dockerfile.dockerignore`, "utf8");
+  const copied = [...ignore.matchAll(/^!(\S+)$/gm)].map((m) => `core/modules/${m[1]}`);
+  assert.ok(copied.length > 0);
+  for (const f of copied) assert.equal(tierFor(map, "browser", [f]), true, f);
+  assert.equal(tierFor(map, "sandbox", copied), false);
+  for (const f of ["core/modules/calls/src/worker.ts", "core/modules/browser/src/bridge.ts", "core/src/sandbox/index.ts"]) assert.equal(tierFor(map, "browser", [f]), false, f);
 });
 
 test("the plan packs files into legs sized to their timings, longest first", () => {

@@ -1,12 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { controlServer } from "../../launcher/api.ts";
 import { loadConfig } from "../../launcher/config.ts";
-import { daemonGone, dockerArgs } from "../../launcher/docker.ts";
+import { boxes, daemonGone, dockerArgs, EXTRA } from "../../launcher/docker.ts";
 import { boxServer } from "../../launcher/forward.ts";
 import { launchInputs, runArgs } from "../../launcher/kinds.ts";
 import { containerName, KERNEL_ANSWER, LABEL, PutRun } from "../../launcher/protocol.ts";
@@ -21,6 +21,30 @@ test("only Docker's own can't-connect answer reads as the daemon gone", () => {
   expect(daemonGone(new Error("docker ps failed: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory"))).toBe(true);
   expect(daemonGone(new Error("docker inspect failed: Error: No such object: x"))).toBe(false);
   expect(daemonGone("network computer-net is missing")).toBe(false);
+});
+
+test("a host sleep moves the time limit of a check it caught running, not of one already over", async () => {
+  const bin = mkdtempSync(join(tmpdir(), "docker-bin-"));
+  const path = process.env.PATH, real = Date.now, t = real();
+  const box = (id: string, State: object) => ({
+    Id: id, Name: `/${id}`, RestartCount: 0, HostConfig: { Memory: 0 }, State: { ExitCode: 0, OOMKilled: false, StartedAt: new Date(t - 60_000).toISOString(), ...State },
+    Config: { Labels: { [LABEL.sandbox]: id, [LABEL.gen]: "1", [LABEL.kind]: "check", [EXTRA.deadline]: String(t + 60_000) } },
+  });
+  const list = [box("caught", { Status: "running", FinishedAt: "0001-01-01T00:00:00Z" }), box("over", { Status: "exited", FinishedAt: new Date(t - 30_000).toISOString() })];
+  writeFileSync(join(bin, "docker"), `#!/bin/sh\n[ "$1" = ps ] && { echo caught; echo over; exit; }\ncat <<'EOF'\n${JSON.stringify(list)}\nEOF\n`);
+  chmodSync(join(bin, "docker"), 0o755);
+  try {
+    process.env.PATH = `${bin}:${path}`;
+    const limits = async () => (await boxes()).map((b) => Math.round(((b.deadline ?? 0) - t) / 60_000));
+    expect(await limits()).toEqual([1, 1]);
+    // The wall clock jumps on the wake; the monotonic one stood still.
+    Date.now = () => real() + 8 * 3_600_000;
+    expect(await limits()).toEqual([481, 1]);
+  } finally {
+    Date.now = real;
+    process.env.PATH = path;
+    rmSync(bin, { recursive: true, force: true });
+  }
 });
 
 // ── runtime: the launcher's control API on a runtime of the test's own: every start is seen as structured inputs, and the boxes it lists

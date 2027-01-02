@@ -383,14 +383,14 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   if (!team) return null;
   const reaction = reactionEvent(outer, owner, team);
   if (reaction !== undefined) return reaction ? { event: reaction, needed: true } : null;
-  const channelOf = str(outer?.channel);
-  // A deletion is the message's last revision: Intake retires what it made of it.
-  if (outer?.subtype === "message_deleted" && channelOf && str(outer.deleted_ts)) {
-    const ts = String(outer.deleted_ts);
-    return { event: { connection: "slack", ns: team, resource: channelOf, id: `${eventId(channelOf, ts)}:deleted`, kind: "message", object: eventId(channelOf, ts), deleted: true }, needed: true };
-  }
   // An edit is a message revision of its own: its new text lives under `message`, the place under the outer event.
   const ev = outer?.subtype === "message_changed" && isObj(outer.message) ? { ...outer.message, type: "message", channel: outer.channel, channel_type: outer.channel_type } : outer;
+  // A deletion is the message's last revision: Intake retires what it made of it. Slack keeps a deleted thread parent as a tombstone.
+  const channelOf = str(outer?.channel);
+  const gone = outer?.subtype === "message_deleted" ? str(outer.deleted_ts) : ev?.subtype === "tombstone" ? str(ev.ts) : undefined;
+  if (channelOf && gone) {
+    return { event: { connection: "slack", ns: team, resource: channelOf, id: `${eventId(channelOf, gone)}:deleted`, kind: "message", object: eventId(channelOf, gone), deleted: true }, needed: true };
+  }
   const kind = str(ev?.type);
   const channel = str(ev?.channel);
   const ts = str(ev?.ts);

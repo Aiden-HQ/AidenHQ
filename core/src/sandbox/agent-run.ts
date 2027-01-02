@@ -6,7 +6,7 @@ import { MASK, maskLog, maskValues, refuse, SandboxId, secretValues, TaskId, typ
 import type { ProviderId } from "../models/index.ts";
 import { closeEnvelope, holds, reserveEnvelope, roomUsd, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { lockVolume, type Store, type Tx } from "../store/index.ts";
-import type { AttemptCtx } from "../work/index.ts";
+import { sleptMs, type AttemptCtx } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { whyText } from "./decide.ts";
 import { catalogDigest } from "./catalog.ts";
@@ -192,6 +192,8 @@ export type AgentRuns = {
   named(a: Pick<AttemptCtx, "ws" | "task">, scope: "clone" | "listed"): Promise<Named>;
   /** Records the launch intent in one transaction: a retry or successor of the item finds the box its predecessor launched. */
   launch(a: AttemptCtx, ask: AgentRunAsk, step: string): Promise<{ id: SandboxId; deadline: string } | Refusal>;
+  /** `graceMs` past the run's deadline as it stands now: a host sleep since the launch moves it on. */
+  deadlineOf(a: Pick<AttemptCtx, "ws">, id: SandboxId, graceMs: number): Promise<Date>;
   /** Asks a box still running past its deadline to stop; whether there is anything left to wait for. */
   late(a: AttemptCtx, id: SandboxId): Promise<boolean>;
   /** How the run ended, read once; a box that went unobserved past both waits is lost. */
@@ -214,6 +216,7 @@ const RUN_LOG_PAGE = 8_000;
 const RUN_LOG_EDGE = 4_096;
 
 const Row = z.object({ state: z.string(), result: z.unknown().nullable(), stop_reason: z.string().nullable(), run_state: z.unknown().nullable(), envelope: z.string().nullable() });
+const Times = z.object({ created_at: z.date(), deadline_at: z.date() });
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 
 export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: LauncherClient; boxUrl: string; now(): Date; secrets?(): Iterable<string>; trueUp?: TrueUp; named?: { clone: NamedDeps; listed: NamedDeps }; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
@@ -394,6 +397,13 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         await tx.query("select pg_notify('sandbox', $1)", [id]);
         return { id, deadline: deadline.toISOString() };
       });
+    },
+    async deadlineOf(a, id, graceMs) {
+      const { rows } = await store.pool.query("select created_at, deadline_at from core.sandboxes where workspace_id = $1 and id = $2", [a.ws, id]);
+      const now = d.now();
+      // No row is nothing to wait for: collect says so.
+      const run = Times.optional().parse(rows[0]);
+      return run ? new Date(run.deadline_at.getTime() + graceMs + (await sleptMs(store.pool, a.ws, run.created_at, now))) : now;
     },
     async late(a, id) {
       return store.tx(async (tx) => {

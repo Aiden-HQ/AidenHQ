@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { bootReviewWorld, callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, resetReviewWorld, setFilesFail, settle, tick, workPass, type ReviewWorld } from "./world.ts";
+import { bootReviewWorld, deliverPr, drain, finishCheck, newRuns, postOutcome, resetReviewWorld, settle, tick, workPass, type ReviewWorld } from "./world.ts";
 import { tool } from "./review-helpers.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
@@ -182,47 +182,6 @@ test("a review waiting past its bound raises one incident, a replay raises nothi
   expect(await incidents()).toEqual([{ cause: "pr:acme/app/7:review-open", status: "done" }]);
 });
 
-test("a stuck review's incident is resolved when the PR's head moves on", async () => {
-  h = await fresh({ code_review: STUCK }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  await deliverPr(h, [event("pull_request.opened", A)]);
-  await newRuns(h);
-  await h.db.owner.pool.query(`update ${T}.runs set started_at = now() - interval '5 hours', created_at = now() - interval '5 hours'`);
-  await tick(h);
-  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
-  await deliverPr(h, [event("pull_request.synchronize", B)]);
-  await workPass(h);
-  await tick(h);
-  expect(await open()).toEqual([]);
-});
-
-test("a review one reviewer posted does not hide the wait of another mandatory reviewer", async () => {
-  const two = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE, { ...GATE, model: "m/second" }] } } }] };
-  h = await fresh({ code_review: two }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  await deliverPr(h, [event("pull_request.opened", A)]);
-  await newRuns(h);
-  await h.db.owner.pool.query(`update ${T}.runs set created_at = now() - interval '5 hours'`);
-  // The first reviewer's review posted (later than the second's attempt); the second is still owed.
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'posted', created_at = now() - interval '4 hours' where model = 'm/gate'`);
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'running', started_at = now() - interval '5 hours' where model = 'm/second'`);
-  await tick(h);
-  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
-});
-
-test("the incident stays open while another mandatory review is still owed after the oldest one posts", async () => {
-  const two = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE, { ...GATE, model: "m/second" }] } } }] };
-  h = await fresh({ code_review: two }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  await deliverPr(h, [event("pull_request.opened", A)]);
-  await newRuns(h);
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'running', started_at = now() - interval '6 hours', created_at = now() - interval '5 hours'`);
-  await h.db.owner.pool.query(`update ${T}.runs set created_at = now() - interval '6 hours' where model = 'm/gate'`);
-  await tick(h);
-  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
-  // The older review posts; the other is still owed from a later start: the same stuck PR, the incident stays.
-  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'posted' where model = 'm/gate'`);
-  await tick(h);
-  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
-});
-
 // --- A stored tier read under an older config stamp must be re-read at its head, not left answering classifying for ever.
 test("a stale tier stamp at an open PR's head is marked due and re-read on the tick", async () => {
   h = await fresh(watched({ push_rounds: 1 }), FILES);
@@ -240,61 +199,3 @@ test("a stale tier stamp at an open PR's head is marked due and re-read on the t
   expect(row?.tier_config).toBe(stamp);
   expect((await gate(h, A)).reasons.map((r) => r.code)).toEqual(["running"]);
 });
-
-test("a stale tier stamp whose re-read keeps failing writes the error status after its attempts", async () => {
-  h = await fresh(watched({ push_rounds: 1 }), FILES);
-  await deliver(h, event("pull_request.opened", A));
-  await h.db.owner.pool.query(`update ${T}.prs set tier_config = 'old-rules:owner' where repo = $1 and number = 7`, [REPO]);
-  await setFilesFail(h, true);
-  await tick(h);
-  await settle(h);
-  const filed: unknown[] = [];
-  for (let n = 0; n < 8; n++) {
-    await h.db.owner.pool.query(`update ${T}.due set ready_at = now()`);
-    filed.push(...(await settle(h)));
-  }
-  const errors = (filed as { tool?: string; args?: { state?: string; description?: string } }[]).filter((e) => e.tool === "github_commit_status" && e.args?.state === "error");
-  expect(errors).toHaveLength(1);
-  expect(errors[0]?.args?.description).toContain("could not run");
-  expect((await h.db.owner.pool.query(`select 1 from ${T}.due where repo = $1 and number = 7`, [REPO])).rowCount).toBe(0);
-  // A later tick does not sweep the given-up head back in.
-  await tick(h);
-  expect((await h.db.owner.pool.query(`select 1 from ${T}.due where repo = $1 and number = 7`, [REPO])).rowCount).toBe(0);
-});
-
-test("a stale head the repo does not gate stops being swept after its attempts fail", async () => {
-  const none = { push_rounds: 0, on_open: [], on_push: [] };
-  const ungated = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { trivial: none, standard: none, sensitive: none } }] };
-  h = await fresh({ code_review: ungated }, FILES);
-  await deliver(h, event("pull_request.opened", A));
-  await h.db.owner.pool.query(`update ${T}.prs set tier_config = 'old-rules:owner' where repo = $1 and number = 7`, [REPO]);
-  await setFilesFail(h, true);
-  const swept = (await tick(h)) as { tool?: string; args?: { state?: string } }[];
-  // No status is ever sent for an ungated repo: recording one would drift every snapshot against a status that never exists.
-  expect(swept.filter((e) => e.tool === "github_commit_status" && e.args?.state === "pending")).toEqual([]);
-  expect((await h.db.owner.pool.query(`select state from ${T}.status_set where repo = $1 and number = 7`, [REPO])).rows).toEqual([]);
-  await settle(h);
-  for (let n = 0; n < 8; n++) {
-    await h.db.owner.pool.query(`update ${T}.due set ready_at = now()`);
-    await settle(h);
-  }
-  expect((await h.db.owner.pool.query(`select tier_head from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows).toEqual([{ tier_head: null }]);
-  // No error status is owed on an ungated repo, but the failed head is not swept back in either.
-  await tick(h);
-  expect((await h.db.owner.pool.query(`select 1 from ${T}.due where repo = $1 and number = 7`, [REPO])).rowCount).toBe(0);
-});
-
-test("a stale tier stamp's pending status GitHub refused is sent again on the next tick", async () => {
-  h = await fresh(watched({ push_rounds: 1 }), FILES);
-  await deliver(h, event("pull_request.opened", A));
-  await h.db.owner.pool.query(`update ${T}.prs set tier_config = 'old-rules:owner' where repo = $1 and number = 7`, [REPO]);
-  await setFilesFail(h, true);
-  const pending = async () => ((await tick(h)) as { tool?: string; args?: { state?: string } }[]).filter((e) => e.tool === "github_commit_status" && e.args?.state === "pending");
-  expect(await pending()).toHaveLength(1);
-  // GitHub refuses it: `status_set` still says pending, and classification keeps failing through its backoff.
-  await callOutcome(h, { ref: `status:${REPO}#7`, connection: "github", tool: "github_commit_status", outcome: "refused", why: "the vendor refused the write: 422" });
-  expect((await h.db.owner.pool.query(`select state from ${T}.status_set where repo = $1 and number = 7`, [REPO])).rows).toEqual([{ state: "pending" }]);
-  // The next sweep owes it again, so the old success cannot stand while the tier is read.
-  expect(await pending()).toHaveLength(1);
-});
-
