@@ -16,10 +16,12 @@ const STORED = [
 ];
 
 type Frame = string | { closed: string };
-function world(scripts: Frame[][]) {
+// `closes`: whether the host's close is answered by the socket's end.
+function world(scripts: Frame[][], closes = true) {
   const gaps: unknown[] = [];
   const seen = new Set<string>();
-  let opened = 0;
+  const sockets = { opened: 0, held: false };
+  let heard: (f: unknown) => void = () => undefined;
   const ctx = {
     http: { fetch: async () => ({ status: 200, headers: {}, body: JSON.stringify({ ok: true, team_id: "T1", user_id: "UBOT" }) }) },
     // The feed's record of where it delivered (mod_slack.feed_seen); every other query answers nothing.
@@ -41,17 +43,25 @@ function world(scripts: Frame[][]) {
     },
     stream: {
       async open(_req: unknown, onFrame: (f: unknown) => void) {
-        const script = scripts[opened++] ?? [];
+        if (sockets.held) throw new Error("this call already holds a stream named instance");
+        sockets.held = true;
+        const script = scripts[sockets.opened++] ?? [];
+        heard = (f) => {
+          if (typeof f !== "string") sockets.held = false;
+          onFrame(f);
+        };
         // In order, once the socket is open.
-        queueMicrotask(() => script.forEach(onFrame));
+        queueMicrotask(() => script.forEach(heard));
       },
       send: async () => undefined,
-      close: async () => undefined,
+      close: async () => {
+        if (closes && sockets.held) heard({ closed: "closed" });
+      },
     },
   } as unknown as HostApi; // as: the loop reaches only these parts of the host
   const delivered: unknown[] = [];
   const link: Link = { name: "instance", address: async () => "wss://slack.test/link", envelope: async (type, payload) => (delivered.push(payload), { type, payload }) };
-  return { ctx, link, gaps, delivered };
+  return { ctx, link, gaps, delivered, sockets, hear: (f: Frame) => heard(f) };
 }
 const hello = JSON.stringify({ type: "hello", num_connections: 1 });
 const disconnect = JSON.stringify({ type: "disconnect", reason: "refresh_requested" });
@@ -85,13 +95,76 @@ test("a refresh Slack asked for, replaced at once, owes nothing", async () => {
   expect(w.gaps).toEqual([owed]);
 });
 
+const flush = async () => {
+  for (let i = 0; i < 200; i++) await Promise.resolve();
+};
+const pass = async (seconds: number) => {
+  for (let s = 0; s < seconds; s++) {
+    jest.advanceTimersByTime(1_000);
+    await flush();
+  }
+};
+
+test("a refresh whose old socket Slack leaves open is closed here and replaced, and owes nothing", async () => {
+  jest.useFakeTimers();
+  const w = world([[hello, disconnect], [hello, event]]);
+  const stop = new AbortController();
+  try {
+    const done = connectLoop(w.ctx, stop.signal, w.link);
+    await pass(28);
+    // Until it is closed, the old socket still delivers.
+    w.hear(event);
+    await flush();
+    expect(w.delivered).toHaveLength(1);
+    expect(w.sockets.opened).toBe(1);
+    await pass(5);
+    expect(w.sockets.opened).toBe(2);
+    expect(w.delivered).toHaveLength(2);
+    expect(w.gaps).toEqual([owed]);
+    stop.abort();
+    await done;
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("a delivery that arrives while the old socket is closing is a gap", async () => {
+  jest.useFakeTimers();
+  const w = world([[hello, disconnect], [hello, event]], false);
+  const stop = new AbortController();
+  try {
+    const done = connectLoop(w.ctx, stop.signal, w.link);
+    await pass(31);
+    w.hear(event);
+    w.hear({ closed: "closed" });
+    await pass(3);
+    expect(w.delivered).toHaveLength(1);
+    expect(w.gaps).toEqual([owed, owed]);
+    stop.abort();
+    await done;
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("a socket whose close is never confirmed ends the listen, and no second one opens beside it", async () => {
+  jest.useFakeTimers();
+  const w = world([[hello, disconnect], [hello]], false);
+  try {
+    let failed: unknown;
+    void connectLoop(w.ctx, new AbortController().signal, w.link).catch((err: unknown) => (failed = err));
+    await pass(70);
+    expect(String(failed)).toContain("did not close");
+    expect(w.sockets.opened).toBe(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 // The whole listen on the fake clock, against a claim row whose renewals the test answers when it chooses (a slow database):
 // a renewal lands only on the beat it was sent with, as the real compare-and-swap does.
 async function slowClaim() {
   jest.useFakeTimers();
-  const flush = async () => {
-    for (let i = 0; i < 200; i++) await Promise.resolve();
-  };
   const seen = { claims: 0, renewals: 0, opened: 0, closed: 0 };
   const row = { beat: "" };
   const slow: (() => void)[] = [];
