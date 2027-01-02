@@ -169,13 +169,13 @@ test("the scan matches vault values in the kernel", async () => {
   const w = hubWorld;
   await pin(w, inst, inst.sha);
   w.vault.put("secrets/notes/api_key", value);
-  await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'instance_name', '\"Acme Robotics Ltd\"')", [w.ws]);
+  await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'owner_name', '\"Acme Robotics Ltd\"')", [w.ws]);
   // The worker's whole answer is the host call's result: it holds the finding, never the value or the file's text.
   const r = refused(await preview(w, "notes"));
   expect(r.findings).toEqual([
     { file: "agents/note-keeper/AGENTS.md", rule: "local-reference", detail: "it names another of this instance's modules" },
     { file: "prompts/howto.md", rule: "secret-value", detail: "a vault secret's value" },
-    { file: "prompts/howto.md", rule: "setting-value", detail: "the value of the setting instance_name" },
+    { file: "prompts/howto.md", rule: "setting-value", detail: "the value of the setting owner_name" },
   ]);
   const text = JSON.stringify(r);
   for (const leak of [value, Buffer.from(value).toString("base64"), "Acme Robotics", "Connect with"]) expect(text).not.toContain(leak);

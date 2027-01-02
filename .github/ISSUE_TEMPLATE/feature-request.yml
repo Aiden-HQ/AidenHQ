@@ -47,7 +47,7 @@ body:
     id: origin
     attributes:
       label: Origin
-      description: "Where this was filed from: `instance=<instance_name> agent=<agent_key>` for an AidenHQ agent, or `human`."
+      description: "Where this was filed from: `instance=<instance_id> agent=<agent_key>` for an AidenHQ agent, or `human`."
       placeholder: "instance=acme agent=platform-engineer"
     validations:
       required: true

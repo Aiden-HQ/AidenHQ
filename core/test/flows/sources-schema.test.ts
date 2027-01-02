@@ -1,6 +1,5 @@
 import { COLUMN_TYPES } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { grantSourceReads, validateDecl } from "../../src/sources/index.ts";
 import { MESSAGE, sourcesDb, testDecl } from "../fixtures/source-world.ts";
 
@@ -172,30 +171,6 @@ test("a declaration applied whole again issues no view DDL; a changed or missing
     await w.apply(decl("SELECT 2 AS x"));
     expect(await relations(w, "src_test")).toContain("v");
   }));
-
-test("an upgrade moves existing github issue keys to lowercase, keeping one row per issue", () =>
-  inDb(async (w) => {
-    const issue = { name: "issue", key: ["repo", "number"], cols: { repo: "text", number: "integer", state: "text" }, tracked: ["state"] };
-    await w.apply({ name: "github", tables: [issue], cursor: "time", historyDays: 0, everyMs: 60_000 }, "github");
-    const q = (sql: string, values: unknown[] = []) => w.db.owner.pool.query(sql, values);
-    await q(
-      `insert into src_github.issue (workspace_id, repo, number, state, ingested_at, seq) values
-         ($1, 'Acme/Api', 1, 'open', now(), nextval('src_meta.seq')),
-         ($1, 'Acme/Api', 2, 'closed', now(), nextval('src_meta.seq')),
-         ($1, 'acme/api', 2, 'open', now() - interval '1 minute', nextval('src_meta.seq')),
-         ($1, 'Acme/Api', 3, 'open', now() - interval '1 minute', nextval('src_meta.seq')),
-         ($1, 'acme/api', 3, 'closed', now(), nextval('src_meta.seq'))`,
-      [w.ws],
-    );
-    const migration = readFileSync(new URL("../fixtures/squashed-migrations/202612100637_normalize_github_issue_repo.sql", import.meta.url), "utf8");
-    await q(migration);
-    expect((await q("select repo, number, state from src_github.issue where workspace_id = $1 order by number", [w.ws])).rows).toEqual([
-      { repo: "acme/api", number: 1, state: "open" },
-      { repo: "acme/api", number: 2, state: "closed" },
-      { repo: "acme/api", number: 3, state: "closed" },
-    ]);
-  }));
-
 
 test("a source can drop its search list: the tsv column and index go, a null tsv view and a view over it keep working", () =>
   inDb(async (w) => {

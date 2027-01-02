@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { ACCOUNT_TOOL, PAIR_START_TOOL } from "@aidenhq/core-sdk/adapter";
-import { readFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -244,29 +244,17 @@ test("one event each for a decision, a setting, a comment, accounts, connections
   expect((await read({ after: "999999999" })).rows).toEqual([]);
 });
 
-test("backfilled app role changes keep their own time and page behind a newer row", async () => {
-  const { w, owner, call, read, rev, grantTools, mcp } = await open();
-  // An older Access-page log row that names a board account, as it exists before the migration runs.
+test("the audit pages by time: a row with a later position but an older time comes after a newer one", async () => {
+  const { w, call, read } = await open();
+  const role = (email: string) => call("POST", "/api/apps/:app/roles", { email, role: "member" }, { app: "alpha" });
+  await role("bo@example.com");
+  await role("ana@example.com");
   const ago = new Date(Date.now() - 3 * 86_400_000);
-  await w.q("insert into core.app_access_log (workspace_id, app, subject, before, after, by, at) values ($1, 'alpha', 'ana@example.com', 'blocked', 'admin', 'O@X.test', $2)", [w.ws, ago]);
-  const sql = readFileSync(new URL("../fixtures/squashed-migrations/202612110345_audit_backfill.sql", import.meta.url), "utf8");
-  await w.q(sql);
-  // Running it again writes nothing new.
-  await w.q(sql);
-  // A new app-role audit event at the head, after the migration.
-  await call("POST", "/api/apps/:app/roles", { email: "bo@example.com", role: "member" }, { app: "alpha" });
-  const got = await read({ person: String(owner) });
-  expect(got.rows.map((r) => [r.action, r.target, r.detail, r.at])).toEqual([
-    ["app.role", "alpha", "bo@example.com → member", expect.any(String)],
-    ["app.role", "alpha", "ana@example.com blocked → admin", ago.toISOString()],
-  ]);
-  // The backfilled row sits at a higher position than the newer event but sorts by its own time: the page after the
-  // newer row still reaches it.
+  await w.db.owner.pool.query("update events.log set at = $2 where workspace_id = $1 and kind = 'app.role' and body->>'detail' like 'ana@%'", [w.ws, ago]);
   const first = await read({ limit: 1 });
-  expect(first.rows[0]!.detail).toBe("bo@example.com → member");
+  expect(first.rows.map((r) => r.detail)).toEqual(["bo@example.com → member"]);
   const next = await read({ limit: 1, after: first.rows[0]!.position });
-  expect(next.rows.map((r) => r.detail)).toEqual(["ana@example.com blocked → admin"]);
-  expect((await w.q("select count(*)::int as n from events.log where kind = 'app.role' and workspace_id = $1", [w.ws]))[0]?.n).toBe(2);
+  expect(next.rows.map((r) => [r.detail, r.at])).toEqual([["ana@example.com → member", ago.toISOString()]]);
 });
 
 test("a module save is one settings row, not its host signal", async () => {
