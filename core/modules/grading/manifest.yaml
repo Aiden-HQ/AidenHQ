@@ -23,12 +23,12 @@ contributes:
     - { id: grade, label: Check, connection: grading, tool: grading_line }
 migrations: true
 # The facts decide first, in code: a closed task whose agent's last run on it did not finish is graded `unmet` with why
-# (src/tools.ts onUnfinished). The grader reads only a task its agent finished and reported on; a self-task holding a write
-# (a delivery or a decision, not work) is never graded.
+# (src/tools.ts onUnfinished). The grader reads only a task its agent finished and reported on; a routine's own run and a self-task
+# holding a write (a delivery or a decision, not work) are never graded.
 subscribes:
   core:
     handler: on_unfinished
-    filter: { kind: [task.done], data: { holds_write: false, last_run: failed } }
+    filter: { kind: [task.done], data: { scheduled: false, holds_write: false, last_run: failed } }
 worker: { entry: src/worker.ts }
 agents:
   grader:
@@ -47,4 +47,5 @@ routines:
     # Its next runs read its last messages: a verdict repeated there becomes the pattern for the ones after it.
     description: |
       Each input is a task that just closed. Grade it as your handbook says, then finish with how many you graded and nothing else.
-    event: { connection: core, resource: "*", kind: [task.done], data: { holds_write: false, reported: true, last_run: done } }
+    event: { connection: core, resource: "*", kind: [task.done], data: { scheduled: false, holds_write: false, reported: true, last_run: done } }
+    uses: { core: [task_get], grading: [grading_record] }

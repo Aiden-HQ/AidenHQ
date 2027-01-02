@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { read } from "../events/index.ts";
-import { taskIdentifier, stripHidden, TaskId, WorkspaceId, type Refusal, OPEN_TASK, log } from "../kinds/index.ts";
+import { taskIdentifier, stripHidden, TaskId, WorkspaceId, type Refusal, FEED_TASK, OPEN_TASK, log } from "../kinds/index.ts";
 import { noteCall, type CallRecord, type KeyedBilling } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { dueClock, type DueClock, type DueRows } from "../proc/index.ts";
@@ -40,7 +40,7 @@ const RRF_K = 60;
 // A page ranks within one fixed pool, so a later page never reorders an earlier one; the pool is also how far paging reaches.
 const PER_SIDE = 250;
 const BATCH = 500;
-// The embed and summary lanes are asked about this seldom: no index finds a summary owed, and a call another process holds stays due.
+// The embed and summary lanes are asked about this seldom: a call another process holds stays due.
 const SEARCH_TICKS = 5;
 const EMBED_BATCH = 20;
 const REFUSED_COOLDOWN_MS = 60_000;
@@ -253,10 +253,11 @@ function summaryOf(answer: string): { summary: string; tags: string[] } {
 }
 
 // The rows a summary is owed for: their text changed since the last one, and no backoff holds them. The first test is
-// `task_search_summary_owed`'s indexed expression, word for word.
+// `task_search_summary_owed`'s indexed expression, word for word. A routine's feed task is never summarised nor embedded: each of
+// its runs rewrites it, and keywords still find it.
 const summaryDue: DueRows = (bind) => `select s.workspace_id, s.task_id, s.base_hash, s.summary_tries from core.task_search s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
      where not coalesce(s.base_hash = s.summary_of, false) and (s.summary_after is null or s.summary_after <= now())
-       and (${OPEN_TASK("t")} or t.closed_at > now() - make_interval(days => ${bind(SUMMARY_DAYS)}))
+       and (${OPEN_TASK("t")} or t.closed_at > now() - make_interval(days => ${bind(SUMMARY_DAYS)})) and not ${FEED_TASK("t")}
      order by s.updated_at limit ${bind(SUMMARY_BATCH)}`;
 // Summarises them, then rebuilds each row so the summary joins its document; a failed try backs off, and a row behind its task is rebuilt first so no row heads the queue for good.
 async function summarise(store: Store, s: NonNullable<SearchPorts["summaries"]>, p: SearchPorts, rows: Record<string, unknown>[]): Promise<"refused" | undefined> {
@@ -309,13 +310,15 @@ async function summarise(store: Store, s: NonNullable<SearchPorts["summaries"]>,
 // doubling, to an hour), each retry under its own spend key; a backoff earned under another model does not hold this one
 // back. A spend refusal leaves the row stale, and the pass tries again after a cooldown.
 const embedDue = (model: string): DueRows => (bind) => {
-  // Two reads, each on its own index: rows whose text moved (the partial index), then rows whose vector is another model's.
+  // Two reads, each on its own index: rows whose text moved (`task_search_embed_owed`, its expression word for word), then rows whose vector is another model's.
   const due = (part: number, stale: (m: string) => string) => {
     const m = bind(model);
-    return `(select ${part} as part, workspace_id, task_id, doc_hash, doc, embed_tries, embed_model from core.workspaces w join core.task_search on workspace_id = w.id
-       where ${stale(m)} and (embed_after is null or embed_after <= now() or embed_model < ${m} or embed_model > ${m}) order by updated_at limit ${bind(EMBED_BATCH)})`;
+    return `(select ${part} as part, s.workspace_id, s.task_id, s.doc_hash, s.doc, s.embed_tries, s.embed_model
+       from core.workspaces w join core.task_search s on s.workspace_id = w.id join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
+       where ${stale(m)} and s.doc_hash is not null and (s.embed_after is null or s.embed_after <= now() or s.embed_model < ${m} or s.embed_model > ${m}) and not ${FEED_TASK("t")}
+       order by s.updated_at limit ${bind(EMBED_BATCH)})`;
   };
-  return `${due(0, () => "embedded_hash is distinct from doc_hash")} union all ${due(1, (m) => `embedded_hash is not distinct from doc_hash and (model < ${m} or model > ${m})`)}`;
+  return `${due(0, () => "not coalesce(s.embedded_hash = s.doc_hash, false)")} union all ${due(1, (m) => `coalesce(s.embedded_hash = s.doc_hash, false) and (s.model < ${m} or s.model > ${m})`)}`;
 };
 async function embedRows(store: Store, p: SearchPorts, found: Record<string, unknown>[]): Promise<"refused" | undefined> {
   const embed = p.embed;

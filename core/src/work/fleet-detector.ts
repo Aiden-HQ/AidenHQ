@@ -72,7 +72,7 @@ export type DetectorLists = {
   router_lag: List<RouterLag>;
   stale_worklist: List<{ module: string; table: string; oldest: Date; owed: number; failing: number }>;
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
-  dead_events: List<{ subject: string; reader: string | null; outcome: string; count: number; why: string; since: Date }>;
+  dead_events: List<{ subject: string; reader: string | null; outcome: string; count: number; why: string; since: Date; newest: Date }>;
   routine_lag: List<{ routine: string; subscription: string; state: string; since: Date }>;
   queued_notices: List<{ count: number; since: Date }>;
 };
@@ -651,7 +651,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
   // row per held connection, until a replay drains it). Failed work is never dropped: it parks and is reported once.
   const dead = (
     await tx.query(
-      `select subject, reader, outcome, count, since, why from (
+      `select subject, reader, outcome, count, since, newest, why from (
          select d.subject, coalesce(s.module || '.' || s.handler, s.routine, case when s.owner_kind = 'router' then 'router' end) as reader, d.outcome, count(*)::int as count, min(d.at) as since,
                 max(d.at) as newest, left((array_agg(d.why order by d.at desc))[1], 300) as why
          from core.dispositions d left join core.subscriptions s on s.workspace_id = d.workspace_id and d.subject = 'subscription:' || s.id::text
@@ -661,7 +661,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
        ) x order by newest desc, since desc, subject, outcome, reader limit ${LIMIT + 1}`,
       [ws, before(DROPPED_MS)],
     )
-  ).rows.map((r) => z.object({ subject: z.string(), reader: z.string().nullable(), outcome: z.string(), count: z.number(), why: z.string(), since: z.date() }).parse(r));
+  ).rows.map((r) => z.object({ subject: z.string(), reader: z.string().nullable(), outcome: z.string(), count: z.number(), why: z.string(), since: z.date(), newest: z.date() }).parse(r));
   // Routine subscriptions stopped behind a retention gap, since the gap (module subscriptions are listed with their lag). A
   // live routine's lag is not read here: a held one keeps its place by design, so its age alone would be a false alarm.
   const routineLag = (

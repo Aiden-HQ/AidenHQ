@@ -2,7 +2,7 @@ import { LINK_MAX, type LinkedFact, type LinkedTask } from "@aidenhq/core-sdk/of
 import { z } from "zod";
 import type { Tx } from "../store/index.ts";
 import { DAY, HOUR } from "./fleet-detector.ts";
-import { fleetStatus, STEWARD_SKIPS } from "./fleet.ts";
+import { askedSince, fleetStatus, STEWARD_SKIPS } from "./fleet.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
 import { errText, AGENT_ENDED, AGENT_FAILED, CLOSED_TASK, OPEN_TASK } from "../kinds/index.ts";
 import { FAILURE_KEY } from "./failure-key.ts";
@@ -411,11 +411,27 @@ export async function unstampRecheck(tx: Tx, ws: string, numbers: number[], stam
 /**
  * What the Steward's routines ask before they file a run (`only_if: { tool: core.fleet_due, nonempty: [...] }`): `lists` names each
  * `fleet_status` list that holds rows the Steward settles, `owner_due` how many of the owner's tasks are eligible for the recheck. Both empty:
- * no model run. The unarmed list is told to whoever asked already, so it never starts one.
+ * no model run. The unarmed list is told to whoever asked already, so it never starts one. `dead_events` and `asked` hold rows that can stay
+ * for days: they count only when one is newer than the last finished check, or when no check finished in a day, so what is left gets a daily look.
  */
 export async function fleetDue(tx: Tx, ws: string, now: Date, o: { gate?: ModuleGate } = {}): Promise<{ lists: string[]; owner_due: number }> {
   const status = await fleetStatus(tx, ws, now, 0, o);
-  const lists = Object.entries(status).flatMap(([name, v]) => (!STEWARD_SKIPS.has(name) && typeof v === "object" && v !== null && "items" in v && Array.isArray(v.items) && v.items.length ? [name] : []));
+  const checked = z.date().nullable().parse(
+    (
+      await tx.query(
+        `select max(x.started_at) as at from core.schedules s join core.tasks t on t.workspace_id = s.workspace_id and t.schedule_id = s.id
+         join core.attempts x on x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'done' and x.started_at > $2
+         where s.workspace_id = $1 and s.task_template->'only_if' @> '{"tool": "core.fleet_due", "nonempty": ["lists"]}'`,
+        [ws, new Date(now.getTime() - DAILY)],
+      )
+    ).rows[0]?.at,
+  );
+  const seen = new Set<string>();
+  if (checked) {
+    if (!status.dead_events.items.some((r) => r.newest > checked)) seen.add("dead_events");
+    if (!(await askedSince(tx, ws, now, checked))) seen.add("asked");
+  }
+  const lists = Object.entries(status).flatMap(([name, v]) => (!STEWARD_SKIPS.has(name) && !seen.has(name) && typeof v === "object" && v !== null && "items" in v && Array.isArray(v.items) && v.items.length ? [name] : []));
   // A tracked incident still open is looked at too: the run that sees it recovered is what clears it.
   const open = await tx.query(`select 1 from core.effects fx join core.tasks t on t.workspace_id = fx.workspace_id and t.id::text = substr(fx.effect_key, 15) where fx.workspace_id = $1 and fx.effect_key like 'incident-task:%' and ${OPEN_TASK("t")} limit 1`, [ws]);
   if (open.rowCount) lists.push("incidents");

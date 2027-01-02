@@ -555,7 +555,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     rebalance(store, deps),
     // A routine that moved to another agent hands its former standing task over.
     { name: "handoffs", due: () => HANDOFFS, run: handOffs },
-    { name: "orphans", due: () => "select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p join core.engine_runs t on t.run = p.live_run where t.outcome = 'failed' limit 500", run: orphans },
+    // A subquery, not a join: a join may read every run ever kept to find the few live ones.
+    { name: "orphans", due: () => "select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p where p.live_run is not null and (select t.outcome from core.engine_runs t where t.run = p.live_run) = 'failed' limit 500", run: orphans },
     { name: "unarmed sweep", when: () => !unarming.busy, everyMs: HOUR, run: async () => background("the unarmed checks", unarming.run(true)) },
     { name: "unarmed", when: () => !unarming.busy, due: () => "select 1 from core.unarmed_checks limit 1", run: async () => background("the unarmed checks", unarming.run(false)) },
     { name: "ticks", when: () => o.ticks !== false, due: ticksDue, run: ticks },

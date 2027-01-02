@@ -90,6 +90,13 @@ type FleetStatus = {
   lost_connections: List<z.infer<typeof Lost>>;
 } & Awaited<ReturnType<typeof sourceFleetLists>> & DetectorLists;
 
+/** An agent's task (alias `t`) waiting on the answer of the agent that asked for it. */
+const ASKED = "t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'agent'";
+
+/** Whether a row joined the `asked` list after `since` (the list is oldest first and cut, so its items can't say). */
+export const askedSince = async (tx: Tx, ws: string, now: Date, since: Date): Promise<boolean> =>
+  ((await tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and ${ASKED} and t.updated_at < $2 and t.updated_at >= $3 limit 1`, [ws, new Date(now.getTime() - ASKED_MS), new Date(since.getTime() - ASKED_MS)])).rowCount ?? 0) > 0;
+
 /** Lists the Steward does not settle: the unarmed list is told to whoever asked already, and the owner's stale tasks have their own recheck. */
 export const STEWARD_SKIPS = new Set<string>(["unarmed", "owner_stale"]);
 
@@ -189,7 +196,7 @@ export async function fleetStatus(
       `select t.number, ${TITLE_SQL}, a.key as agent, t.updated_at as since, r.number as requester_task from core.tasks t
        join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
        left join core.tasks r on r.workspace_id = t.workspace_id and r.id::text = t.waiting_on->'requester'->>'task'
-       where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'agent' and t.updated_at < $2
+       where t.workspace_id = $1 and ${ASKED} and t.updated_at < $2
        order by t.updated_at`,
       [ws, before(ASKED_MS)],
     ),
