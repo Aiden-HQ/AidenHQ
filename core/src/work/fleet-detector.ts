@@ -367,7 +367,7 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
   const lagging = new Map(feedLag(readers, now.getTime(), clock).map((r) => [r.subscription, r]));
   for (const r of readers) {
     const [, module = "", handler = ""] = r.reader.split(":");
-    if (r.state === "behind") of(module).why.push(`${handler} stopped behind a retention gap (since ${(r.behindSince ?? now).toISOString()}): the settler starts it again (fleet_operate resync_events)`);
+    if (r.state === "behind") of(module).why.push(`${handler} stopped behind a retention gap (since ${(r.behindSince ?? now).toISOString()}): fleet_operate resync_events starts it again`);
     else {
       const lag = lagging.get(r.subscription);
       if (lag && r.waiting > 0) {

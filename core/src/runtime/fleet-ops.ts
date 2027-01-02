@@ -132,7 +132,7 @@ async function restartCheck(host: FleetHost | undefined, target: string): Promis
   return { sentence: `Restart service ${target} (recreated under the updater's lock).` };
 }
 
-// A module subscription's set-aside events that can still be delivered again: unresolved poison rows within retention ; for the router's subscription, the oldest withheld event of each connection it holds
+// A module subscription's set-aside events that can still be delivered again: unresolved poison rows within retention; for the router's subscription, the oldest withheld event of each connection it holds
 // (its replay drains that connection in order). An agent's or a routine's are not this op's.
 const PoisonRow = z.object({ module: z.string(), handler: z.string(), position: z.coerce.bigint(), why: z.string() });
 async function poisoned(tx: Tx, ws: WorkspaceId, sub: string) {
@@ -372,8 +372,8 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
         const who = await d.store.tx((tx) => claimant(tx, x.writeId));
         if ("failed" in who) return { outcome: "failed", error: who.failed };
         if (!d.replay) return { outcome: "failed", error: "not_wired: the kernel's consumer is not up yet: file it again" };
-        // Only the positions the reviewer's card named, each checked again right before it is delivered: still set aside (a Board
-        // replay or an earlier op may have settled it) and the filer still the settler holding its task and the tool.
+        // Only the positions the reviewer's card named, each checked again right before it is delivered: still set aside (an
+        // earlier op may have settled it) and the filer still the settler holding its task and the tool.
         const by: Actor = { kind: "agent", agent: who.agent, attempt: who.attempt };
         let delivered = 0;
         let refused: string | undefined;
