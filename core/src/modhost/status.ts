@@ -14,6 +14,8 @@ import { transportStatus, type ResolvedConnection } from "./connection.ts";
 export type Status = "connected" | "needs_connect" | "problem" | "disabled";
 /** The problem a module's connections carry while its worker keeps hanging. */
 export const HANGING_PROBLEM = "keeps hanging";
+/** What the problem of a refused module's connections starts with. */
+export const REFUSED_PROBLEM = "module refused: ";
 // `key`: a need's own name (`reportNeed`), so raising and clearing it touches only its line.
 const StatusLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional(), key: z.string().optional() });
 /** One saved account as a connection's status lists it: `core.connection_account_list` derives it from the account rows. */

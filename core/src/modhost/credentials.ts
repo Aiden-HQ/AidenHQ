@@ -173,7 +173,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     if (auth.kind !== "none" && auth.kind !== "pairing" && auth.kind !== "oauth" && tooShort(t.access_token)) return "miss";
     if (t.endpoint !== own.endpoint || t.resource !== own.resource || t.auth !== own.auth || appChanged(connection, t)) return "miss";
     const want = borrowerFingerprint(connection);
-    if (t.tenant === own.tenant && (want === undefined || t.borrowers === want || t.borrowers === borrowerFingerprint(connection, true))) return "bound";
+    if (t.tenant === own.tenant && (want === undefined || t.borrowers === want)) return "bound";
+    if (t.tenant === own.tenant && t.borrowers === borrowerFingerprint(connection, true)) return "legacy";
     if (t.borrowers !== undefined) return "miss";
     // A folded tenant names the same destination when its hash still matches; the read restamps it in the current shape.
     const was = folded(connection);

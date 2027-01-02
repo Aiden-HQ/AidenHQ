@@ -23,7 +23,7 @@ export type ProviderSignin = {
 };
 
 /** What a provider's status reads after a check or a disconnect: the connection-status record's own words. */
-type SigninStatus = { status: "connected"; account?: string } | { status: "needs_connect"; account?: null; forget?: true } | { status: "problem"; problem: string };
+type SigninStatus = ({ status: "connected"; account?: string } | { status: "needs_connect"; account?: null; forget?: true } | { status: "problem"; problem: string }) & { /** When the check behind this began: older than a newer sign-in, it changes nothing. */ observedAt?: number };
 export type Checked = true | { kind: ModelErrorKind; message: string };
 export type Connected = { state: "connected"; account: string };
 
@@ -69,5 +69,5 @@ export const keyCheck = (make: (key: string) => Provider) => (key: string) => {
 };
 
 /** A check's outcome as the connection's status: connected, signed out when the provider refuses the login, otherwise failing with its words. */
-export const reportCheck = (d: Pick<ProviderSigninDeps, "report">, ws: WorkspaceId, id: string, r: Checked | { account: string }) =>
-  d.report(ws, id, r === true ? { status: "connected" } : "account" in r ? { status: "connected", account: r.account } : r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message });
+export const reportCheck = (d: Pick<ProviderSigninDeps, "report">, ws: WorkspaceId, id: string, r: Checked | { account: string }, o: { observedAt?: number } = {}) =>
+  d.report(ws, id, { ...(r === true ? { status: "connected" } : "account" in r ? { status: "connected", account: r.account } : r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message }), ...o });
