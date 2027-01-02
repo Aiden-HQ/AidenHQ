@@ -429,7 +429,7 @@ export async function fleetDue(tx: Tx, ws: string, now: Date, o: { gate?: Module
   const seen = new Set<string>();
   if (checked) {
     if (!status.dead_events.items.some((r) => r.newest > checked)) seen.add("dead_events");
-    if (!status.asked.items.some((r) => r.since.getTime() + ASKED_MS > checked.getTime())) seen.add("asked");
+    if (!status.asked.items.some((r) => r.since.getTime() + ASKED_MS >= checked.getTime())) seen.add("asked");
   }
   const lists = Object.entries(status).flatMap(([name, v]) => (!STEWARD_SKIPS.has(name) && !seen.has(name) && typeof v === "object" && v !== null && "items" in v && Array.isArray(v.items) && v.items.length ? [name] : []));
   // A tracked incident still open is looked at too: the run that sees it recovered is what clears it.

@@ -601,10 +601,11 @@ async function filingFacts(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<{ lab
 
 const EndFacts = z.object({ scheduled: z.boolean(), holds_write: z.boolean(), reported: z.boolean(), last_run: z.string(), last_why: z.string().nullable() });
 /**
- * What a task's end says of how it went, as facts a subscriber's selector can match (`data`): whether a routine filed it, whether it is a
- * self-task holding a write (a delivery or a decision, not work), whether its agent left any comment on it, and how that agent's latest run on it
- * ended (`none` when it never ran), with why when it failed. The run this close superseded is passed over for the latest other
- * attempt, falling back to it when it was the only one; a run superseded earlier (stopped, reassigned) stays the latest outcome.
+ * What a task's end says of how it went, as facts a subscriber's selector can match (`data`): whether a schedule filed it (a
+ * routine or a repeating task), whether it is a self-task holding a write (a delivery or a decision, not work), whether its agent
+ * left any comment on it, and how that agent's latest run on it ended (`none` when it never ran), with why when it failed. The run
+ * this close superseded is passed over for the latest other attempt, falling back to it when it was the only one; a run superseded
+ * earlier (stopped, reassigned) stays the latest outcome.
  */
 async function endFacts(w: W, task: TaskId, supersededRun?: string): Promise<z.infer<typeof EndFacts>> {
   const { rows } = await w.tx.query(
