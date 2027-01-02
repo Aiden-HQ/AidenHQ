@@ -642,7 +642,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       }
       const cv = String(row.conv);
       // An ask the owner already answered in the thread files nothing: only the owner's own word settles it.
-      const stale = (p.d.outcome === "owner" || p.d.outcome === "alert") && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
+      const stale = (p.d.outcome === "owner" || (p.d.outcome === "alert" && !p.d.handled)) && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
       const kept: Outcome = stale ? "nothing" : p.d.outcome;
       const kind: Kind | undefined = kept === "owner" ? (fromOwner(ev) ? "todo" : "needs-response") : p.d.kind;
       const refusal = (kind === "needs-response" && kept === "owner") || (kept === "waiting" && p.ops?.some((o) => o.op === "create")) ? unaddressed(ev) : undefined;
