@@ -23,7 +23,7 @@ const MAY_HAVE_SENT = (ws: string, task: string, item: string): string => `exist
 
 /** How often an input's failing runs start again by themselves. */
 const FAULT_RETRIES = 5;
-/** The ends that may have taken two hours (a run, or its wait for a computer): an input gets one retry of those. */
+/** The ends that may have taken two hours (a run, or its wait for a computer): retried only as the input's first failure. */
 const SLOW: ReadonlySet<RunEndCode> = new Set(["timeout", "no_computer"]);
 
 /**
@@ -36,9 +36,8 @@ export async function claimFaultRetry(w: Pick<W, "tx" | "ws" | "now">, o: { task
     (await w.tx.query(`select ${MAY_HAVE_SENT("$1", "$2", "$3")} as sent, to_rev::text as rev from core.work_items where workspace_id = $1 and id = $3`, [w.ws, o.task, o.item])).rows[0],
   );
   if (sent) return undefined;
-  const claim = (n: number | "slow") => claimOnce(w, `retry:fault:${o.item}:${rev}:${n}`, o.item, "retry");
-  if (SLOW.has(o.code)) return (await claim("slow")) ? w.now() : undefined;
-  for (let n = 1; n <= FAULT_RETRIES; n++) if (await claim(n)) return new Date(w.now().getTime() + (n === 1 ? 0 : backoffMs(n - 1)));
+  const key = `retry:fault:${o.item}:${rev}`;
+  for (let n = 1; n <= (SLOW.has(o.code) ? 1 : FAULT_RETRIES); n++) if (await claimOnce(w, n === 1 ? key : `${key}:${n}`, o.item, "retry")) return new Date(w.now().getTime() + (n === 1 ? 0 : backoffMs(n - 1)));
   return undefined;
 }
 

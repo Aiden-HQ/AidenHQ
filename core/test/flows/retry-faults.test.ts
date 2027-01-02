@@ -74,11 +74,12 @@ for (const code of ["tool_loop", "tools_failing", "no_reply", "harness_failed", 
   });
 }
 
-for (const code of ["timeout", "no_computer"] as const) {
-  test(`a run that ends ${code} is retried once only: each may have taken hours`, async () => {
+for (const [first, then] of [["timeout", "timeout"], ["no_computer", "no_computer"], ["tool_loop", "timeout"]] as const) {
+  test(`work that ends ${first} and then ${then} is retried once only: a slow end may have taken hours`, async () => {
     const w = await start();
     const agent = await w.agent("a");
-    w.bodies.set(agent, async () => ({ stopped: "**Stopped.**", unfinished: { why: "it stopped", code, cause: "failed" } }));
+    let run = 0;
+    w.bodies.set(agent, async () => ({ stopped: "**Stopped.**", unfinished: { why: "it stopped", code: run++ ? then : first, cause: "failed" } }));
     const task = await w.task(agent);
     await w.settled(task, 2);
     await later(w);
