@@ -213,7 +213,7 @@ const emitEnd = (w: W, ref: AttemptRef, actor: Actor, o: Outcome) =>
     ? emit(w, "attempt.done", { actor, task: ref.task, sourceId: `attempt.done:${ref.attempt}` })
     : emit(w, `attempt.${o.kind}`, { actor, task: ref.task, body: { why: o.why }, sourceId: `attempt.${o.kind}:${ref.attempt}:${ref.fence}` });
 
-/** What a requester or notice hears: model markup stays in the attempt record, never in the outward message. */
+/** What a requester or notice hears: the model route stays in the attempt record, never in the outward message. */
 const toldWhy = (why: string, code?: RunEndCode) => (code === "text_as_call" ? "wrote a tool call as text instead of making it" : why);
 
 /**

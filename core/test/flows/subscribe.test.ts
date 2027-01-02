@@ -2926,6 +2926,31 @@ test("files named by of stay paired with their source module", () =>
     { otherSource: true },
   ));
 
+test("an effect keeps the authority and files of the event its batch was handed, and never those of one still waiting for delivery", () =>
+  run(async (s) => {
+    await s.w.agent("worker");
+    await s.w.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, 'watcher', 'm:0', 'shot.png', 'image/png', convert_to('shot bytes', 'UTF8'))", [s.w.ws]);
+    const [sub, held] = await s.subscribe("watcher", [
+      { handler: "on_chat", filter: { connection: CONN, resource: ["here"] } },
+      { handler: "on_held", filter: { connection: CONN, resource: ["held"] } },
+    ]);
+    await s.w.q("update core.subscriptions set state = 'behind' where id = $1", [held]);
+    await s.send({ id: "waiting", text: "", resource: "held", owner: true });
+    // Each message names the event in its text.
+    s.ref.handle = async (events) => Promise.all(events.map(async (e) => ({ kind: "create_task", position: e.position, agent: "worker", title: `for ${text(e)}`, files: ["m:0"], of: [String(await s.position(text(e)))] })));
+    await s.send({ id: "mine", text: "mine", resource: "here", owner: true, data: { files: [{ key: "m:0", name: "shot.png" }] } });
+    await drained(s, sub!);
+    const authority = async (title: string) => s.w.q("select distinct authority from core.inputs where task_id = $1", [await taskBy(s, title)]);
+    expect(await authority("for mine")).toEqual([{ authority: "owner" }]);
+    expect(await s.w.q("select name from core.attachments where task_id = $1", [await taskBy(s, "for mine")])).toEqual([{ name: "shot.png" }]);
+    expect(await s.refused()).toEqual([]);
+
+    await s.send({ id: "other", text: "waiting", resource: "here", owner: true });
+    await drained(s, sub!);
+    expect(await authority("for waiting")).toEqual([{ authority: "external" }]);
+    expect(await s.refused()).toEqual([expect.stringContaining("it runs as external")]);
+  }));
+
 test("a reply to an agent's chat lands on its chat task, and names one target", () =>
   run(async (s) => {
     const agent = await s.w.agent("aide");

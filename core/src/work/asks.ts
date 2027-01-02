@@ -218,7 +218,8 @@ type GateOutcome = ({ pass: true } & Held) | ({ pass: false; field: GateField; w
 export async function gateAnswer(tx: Tx, ws: WorkspaceId, run: { attempt: string; task: TaskId; agent: AgentId }, verdict: AnswerVerdict): Promise<GateOutcome> {
   const at = z.object({ policy_id: z.uuid().nullable(), ask_id: z.uuid().nullable() }).parse((await tx.query("select policy_id, ask_id from core.attempts where workspace_id = $1 and id = $2", [ws, run.attempt])).rows[0]);
   const policy = await policyFor(tx, { ws, policy: at.policy_id });
-  if (!isBound(policy) || policy.gate !== "useful" || at.ask_id === null) return { pass: false, field: "unavailable", why: "this run answers no one through a gated service: your final words are your reply" };
+  if (!isBound(policy) || policy.gate !== "useful") return { pass: false, field: "unavailable", why: "this run answers no one through a gated service: your final words are your reply" };
+  if (at.ask_id === null) return { pass: false, field: "unavailable", why: "nothing is waiting for an answer here: close the task, or end your turn with exactly NO_REPLY" };
   const ask = z.object({ message: z.string() }).parse((await tx.query("select message from core.asks where workspace_id = $1 and id = $2", [ws, at.ask_id])).rows[0]);
   const refs = (p: string) => verdict.evidence.filter((r) => r.startsWith(p)).map((r) => r.slice(p.length));
   const found = await tx.query(
