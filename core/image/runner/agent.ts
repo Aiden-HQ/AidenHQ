@@ -280,7 +280,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   if (exit === "harness_failed") why ??= harness.interrupted ? "the turn was interrupted" : harness.final.slice(0, 2000) || "the harness failed";
   return {
     exit, final: harness.final, harnessSession: harness.session, steered, ...(harness.steps === undefined ? {} : { steps: harness.steps }), ...(harness.commands?.length ? { commands: harness.commands } : {}), ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
-    ...(harness.interrupted && !stopped ? { interrupted: true as const } : {}), ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.resetAt === undefined ? {} : { resetAt: harness.resetAt }), resumed,
+    ...(harness.interrupted && !stopped ? { interrupted: true as const } : {}), ...(harness.interim && !stopped ? { interim: true as const } : {}), ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.resetAt === undefined ? {} : { resetAt: harness.resetAt }), resumed,
     ...(unreachable && !stopped ? { unreachable: true as const } : {}),
   };
 }

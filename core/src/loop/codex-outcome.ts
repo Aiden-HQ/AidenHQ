@@ -1,4 +1,4 @@
-import { disposition, type Disposition } from "../models/index.ts";
+import { disposition, type Disposition, type ModelErrorKind } from "../models/index.ts";
 import type { AgentRunEnd } from "../sandbox/index.ts";
 import type { Unfinished } from "../work/index.ts";
 import { setRunOutcome, type RunState } from "./codex-tools.ts";
@@ -9,7 +9,19 @@ import { NO_REPLY } from "./parse.ts";
 
 // What a finished Codex run's end and its calls' state mean, pure: what it posts, and whether it did its work.
 
-export const AGAIN = "Say **continue** to pick up where it stopped.";
+// The tail of a notice: said only once the automatic tries are spent, or where another would only repeat the failure or a send.
+export const AGAIN = "It won't try again by itself: reply here to have it go on.";
+/** The tail where the cause must be fixed first: the work then goes on by itself (`work/retries.ts`), unless it had already sent something. */
+export const RESUMES = "This goes on by itself once that works again; reply here if it doesn't.";
+/** What a person does about a provider's refusal. */
+const PROVIDER_FIX: Record<ModelErrorKind, string> = {
+  quota: `Add credit or raise its limit. ${RESUMES}`,
+  auth: `Reconnect it in Settings > Model and provider. ${RESUMES}`,
+  model_unavailable: "Pick another model in Settings > Model and provider, then reply here to have it go on.",
+  request: AGAIN,
+  transient: AGAIN,
+  ambiguous: AGAIN,
+};
 // Stops another actor made (the owner's Stop, a reassignment, a closed task): the stop is already said where it happened.
 export const QUIET_STOPS = new Set(["stopped", "superseded", "reassigned", "disabled", "closed"]);
 // Why the progress watchdog stopped the run, as its attempt records it.
@@ -53,7 +65,7 @@ export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, s
 // `cause: "interrupted"`: the machinery lost the run (no progress, the box lost, killed for memory, or its turn interrupted with
 // no error): it resumes by itself, unsaid.
 // `close`: a close the run already asked for goes with every end but a quiet stop: finish honours it while nothing unread arrived.
-export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason" | "oom" | "interrupted" | "unreachable">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; code?: RunEndCode; cause?: Unfinished["cause"]; disposition?: Disposition; close?: "done" | "cancelled" } {
+export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason" | "oom" | "interrupted" | "interim" | "unreachable">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; code?: RunEndCode; cause?: Unfinished["cause"]; disposition?: Disposition; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
   // A quiet stop posts no notice, but a tool's own note (a `task_block` comment, a report) was meant to be said: keep it.
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return state.reported ? { notice: state.reported } : {};
@@ -70,7 +82,9 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   // A tool's note is this run's record, so it is kept whole; only the agent's own final words are bounded.
   const withNote = words ? ` The agent said: ${state.reported ? words : head(words, 1500)}` : "";
   if (broken) return { notice: `**Failed:** ${broken.why}.${withNote} ${AGAIN}`, failed: broken.why, code: broken.code };
-  if (end.exit === "done" && (final || state.close || state.reported)) {
+  // Words that came before the turn's last call are no answer: the run ended empty.
+  const interim = end.interim === true && final !== NO_REPLY && !SILENT.test(final);
+  if (end.exit === "done" && ((final && !interim) || state.close || state.reported)) {
     // A silent reply: words ending in a NO_REPLY line are a note on the task, never a reply anyone is told of.
     const silent = SILENT.exec(final);
     const note = silent ? final.slice(0, silent.index).trim() : undefined;
@@ -85,10 +99,10 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     return { ...(reply ? { reply } : {}), ...(notice ? { notice } : {}), ...close };
   }
   // The box never reached the server's own listener (most often a host firewall drops it): no run works until that is fixed. It parks.
-  if (end.unreachable && end.exit !== "done") return { notice: `**Couldn't start:** this run's computer couldn't connect to AidenHQ on its own server. Most often a firewall on the server (such as ufw) drops the connection; the updater checks it after each update and says what to allow.${withNote} ${AGAIN}`, failed: "the run's computer could not connect to AidenHQ on its server", code: "listener_unreachable", ...close };
+  if (end.unreachable && end.exit !== "done") return { notice: `**Couldn't start:** this run's computer couldn't connect to AidenHQ on its own server. Most often a firewall on the server (such as ufw) drops the connection; the updater checks it after each update and says what to allow.${withNote} ${RESUMES}`, failed: "the run's computer could not connect to AidenHQ on its server", code: "listener_unreachable", ...close };
   // The progress judge: the run was stopped for making none, and the notice says what it last did.
   // The notice is said only when the body parks it (a repeated stop); before that it resumes unsaid.
-  if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}.${withNote} Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: stalledWhy(state), code: "no_progress", cause: "interrupted", ...close };
+  if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}.${withNote} ${AGAIN}`, failed: stalledWhy(state), code: "no_progress", cause: "interrupted", ...close };
   // The kernel proved the box could never work (its session record no longer parses): a defect, never the agent's approach. It parks.
   if (end.stopReason === "fault" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run's computer could not go on"}.${withNote}`, failed: `the run's computer could not go on${state.stalled ? `: ${head(state.stalled, 300)}` : ""}`, code: "fault", ...close };
   if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.**${withNote} ${AGAIN}`, failed: "timed out", code: "timeout", ...close };
@@ -100,14 +114,14 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   // never the provider's quota refusal.
   if (end.exit === "harness_failed" && state.spendLimit) return { notice: `**Failed:** the install's spend limit is reached; the run runs again by itself when there is room.${withNote}`, failed: "spend_limit", code: "spend_limit", ...close };
   // The provider answered the run's call with an outcome that ended it (the box gateway recorded it): its kind says whether the item resumes or parks.
-  if (end.exit !== "done" && state.provider) return { notice: `**Failed:** the model provider said: ${head(state.provider.message, 300)}.${withNote} ${AGAIN}`, failed: `the model provider: ${head(state.provider.message, 300)}`, code: "provider", cause: "provider", disposition: disposition(state.provider.kind), ...close };
+  if (end.exit !== "done" && state.provider) return { notice: `**Failed:** the model provider said: ${head(state.provider.message, 300)}.${withNote} ${PROVIDER_FIX[state.provider.kind]}`, failed: `the model provider: ${head(state.provider.message, 300)}`, code: "provider", cause: "provider", disposition: disposition(state.provider.kind), ...close };
   // The turn ended interrupted with no error: Codex cancelled an in-flight request (a mid-run comment steered it) and kept
   // its thread, so the machinery resumes the item by itself, unsaid.
   if (end.exit === "harness_failed" && end.interrupted === true) return { failed: "the turn was interrupted", code: "lost", cause: "interrupted", ...close };
   if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."}${withNote} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}`, code: "harness_failed", ...close };
   // The launcher refused it: the refusal may hold, so the item parks and its requester hears.
-  if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run.${withNote} ${AGAIN}`, failed: "no computer could be started", code: "no_computer", ...close };
-  if (end.exit === "lost" && end.why === "claude_signed_out") return { notice: `**Couldn't start:** Claude isn't signed in on this server: sign in again on the model step.${withNote} ${AGAIN}`, failed: "Claude isn't signed in", code: "signed_out", ...close };
+  if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run.${withNote} ${RESUMES}`, failed: "no computer could be started", code: "no_computer", ...close };
+  if (end.exit === "lost" && end.why === "claude_signed_out") return { notice: `**Couldn't start:** Claude isn't signed in on this server: sign in again in Settings > Model and provider.${withNote} ${RESUMES}`, failed: "Claude isn't signed in", code: "signed_out", ...close };
   if (end.exit === "lost" && end.why === "untrusted") return { notice: `**Couldn't start:** this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer.${withNote}`, failed: "untrusted code on the Claude plan", code: "untrusted", ...close };
   // The launcher lost the box (unobserved, no snapshot) with no stop of its own: the machinery's, so it resumes. A box a proven
   // fault stopped is never resumed by itself (it would only meet the fault again).

@@ -281,7 +281,7 @@ test("a close a call asked for closes the task at the finish, and a timed-out bo
   // A run that did not finish is no `done` run: its attempt is recorded failed, with why.
   const timeout = { state: "failed", why: "timed out", outcome: { kind: "failed", why: "timed out", code: "timeout" } };
   expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [t2])).toEqual([timeout, timeout]);
-  // Its notice asks for "continue": its item parks, still owed, and the owner's next word runs it again.
+  // Its item parks, still owed, and the owner's next word runs it again.
   expect((await l.pending(agent, t2))?.failed_rev).toBe("1");
   expect((await l.q("select state from core.attempts where task_id = $1", [task]))[0]?.state).toBe("done");
 }, 30_000);
@@ -462,11 +462,13 @@ test("a chat whose run fails is told so in the chat, and an untrusted task's com
   const agent = await l.agent("aiden");
   const made = await l.tx((x) => startChat(x, agent, l.owner, "what changed today?"));
   if ("code" in made) throw new Error(made.why);
-  const b = await box(l, made.task, 1);
-  await ends(l, b, { exit: "harness_failed", final: "", why: "codex app-server exited (1)", harnessSession: null });
-  await l.settled(made.task);
+  for (const n of [1, 2]) {
+    if (n === 2) await retryNow(l, made.task);
+    await ends(l, await box(l, made.task, n), { exit: "harness_failed", final: "", why: "codex app-server exited (1)", harnessSession: null });
+    await l.settled(made.task, n);
+  }
   const said = (await l.comments(made.task)).filter((c) => c.author.kind === "agent").map((c) => c.body);
-  expect(said).toEqual(["**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped."]);
+  expect(said).toEqual(["**Failed**: codex app-server exited (1) It won't try again by itself: reply here to have it go on."]);
 
   await l.tool(agent, "web", "search");
   // The first run is trusted and searches; once the task is marked untrusted, its next run's computer asks for no search.
@@ -506,21 +508,26 @@ test("a final that wrote a tool call as DSML markup goes back up to twice saying
   const steward = await l.agent("steward");
   const parent = await l.tx((t) => createTask(t, { title: "Parent work", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner", hold: true }));
   const t2 = await l.tx((t) => createTask(t, { title: "Again", assignee: { agent }, parent, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
-  await ends(l, await box(l, t2, 1), { exit: "done", final: leak, harnessSession: "t2" });
-  await ends(l, await box(l, t2, 2), { exit: "done", final: `Making the \`<tool_call>\` now.\n\n${leak}`, harnessSession: "t2" });
-  const last = await box(l, t2, 3);
+  // The run is retried once, unsaid, before anyone hears.
+  for (const n of [1, 2, 3]) await ends(l, await box(l, t2, n), { exit: "done", final: leak, harnessSession: "t2" });
+  await l.settled(t2);
+  expect(await l.comments(t2)).toEqual([]);
+  await retryNow(l, t2);
+  await ends(l, await box(l, t2, 4), { exit: "done", final: leak, harnessSession: "t2" });
+  await ends(l, await box(l, t2, 5), { exit: "done", final: `Making the \`<tool_call>\` now.\n\n${leak}`, harnessSession: "t2" });
+  const last = await box(l, t2, 6);
   // The collected box's stored route is reported even when the settings would resolve another one now.
   await l.q("update core.sandboxes set provider = 'chatgpt', spec = spec || '{\"model\":\"other/model\",\"effort\":\"low\"}'::jsonb where id = $1", [last.id]);
   await ends(l, last, { exit: "done", final: leak, harnessSession: "t2" });
-  await l.settled(t2);
+  await l.settled(t2, 2);
   const said = (await l.comments(t2)).map((c) => c.body).join("\n");
   expect(said).toContain("wrote a tool call as text instead of making it");
   expect(said).not.toContain("DSML");
   expect(said).not.toContain("<｜");
-  const why = String((await l.q("select why from core.attempts where task_id = $1", [t2]))[0]?.why);
+  const why = String((await l.q("select why from core.attempts where task_id = $1 order by started_at desc", [t2]))[0]?.why);
   expect(why).toContain("provider chatgpt, model other/model, effort low");
   expect(why).not.toContain("DSML");
-  const logged = logs.find((line) => line.includes("codex: the model wrote a tool call as text after re-prompts"));
+  const logged = logs.findLast((line) => line.includes("codex: the model wrote a tool call as text after re-prompts"));
   expect(logged).toContain("chatgpt");
   expect(logged).toContain("other/model");
   expect(logged).toContain("low");
@@ -558,7 +565,7 @@ const outcomes: { title: string; end: Record<string, unknown>; run?: Record<stri
   { title: "words after a tool's report are said once, with the report", end: { exit: "done", final: "Here." }, run: { reported: "Report." }, said: ["Report.\n\nHere."] },
   { title: "a close's note is the reply of a run that says nothing else", end: { exit: "done", final: "NO_REPLY" }, run: { close: "done", closeNote: "Closed: merged.", calls: 1 }, said: ["Closed: merged."], status: "done" },
   { title: "tool-call markup quoted in inline code is the reply", end: { exit: "done", final: "Two runs wrote `<tool_call>` and ``<invoke name=\"x\">`` as text." }, said: ["Two runs wrote `<tool_call>` and ``<invoke name=\"x\">`` as text."] },
-  { title: "a harness failure says its first line and how to go on", end: { exit: "harness_failed", final: "", why: "codex app-server exited (1)\nmore" }, said: ["**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped."], failed: "the harness failed: codex app-server exited (1)" },
+  { title: "a harness failure says its first line and how to go on", end: { exit: "harness_failed", final: "", why: "codex app-server exited (1)\nmore" }, said: ["**Failed**: codex app-server exited (1) It won't try again by itself: reply here to have it go on."], failed: "the harness failed: codex app-server exited (1)", fault: true },
   { title: "a harness failure after the run closed its task: the close stands with its note, and no failure notice", end: { exit: "harness_failed", final: "", why: "codex app-server exited (137)" }, run: { close: "done", closeNote: "Closed: merged." }, said: ["Closed: merged."], failed: "the harness failed: codex app-server exited (137)", status: "done" },
   { title: "a stop another actor made says nothing, but keeps the note a tool made", end: { exit: "stopped", final: "" }, stop: "stopped", run: { reported: "needs both" }, said: ["needs both"] },
   { title: "a stop another actor made says nothing at all without a note", end: { exit: "stopped", final: "" }, stop: "stopped", said: [] },
@@ -613,6 +620,55 @@ test("a turn that ends with no words goes back on its thread up to twice, in a c
   for (const n of [4, 5, 6]) await ends(l, await box(l, task, n), empty);
   await l.settled(task, 2);
   expect((await l.comments(task)).map((c) => c.body)).toEqual([expect.stringMatching(/^\*\*Stopped before finishing:\*\*/)]);
+}, 30_000);
+
+test("the person's next message earns a run its own silent retry: they hear of a stop only once the tries for what they said are spent", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "who can open pull requests?"));
+  if ("code" in made) throw new Error(made.why);
+  const chat = made.task;
+  let boxes = 0;
+  const emptyRun = async (run: number) => {
+    for (let t = 0; t < 3; t++) await ends(l, await box(l, chat, ++boxes), { exit: "done", final: "", harnessSession: "t" });
+    await l.settled(chat, run);
+  };
+  const said = async () => (await l.comments(chat)).filter((c) => c.author.kind === "agent").map((c) => c.body);
+  await emptyRun(1);
+  expect(await said()).toEqual([]);
+  await retryNow(l, chat);
+  await emptyRun(2);
+  const stopped = [expect.stringMatching(/^\*\*Stopped before finishing:\*\*/)];
+  expect(await said()).toEqual(stopped);
+  await l.tx((x) => comment(x, chat, { body: "continue", by: l.owner }));
+  await emptyRun(3);
+  expect(await said()).toEqual(stopped);
+  await retryNow(l, chat);
+  await ends(l, await box(l, chat, ++boxes), { exit: "done", final: "Anyone in the org.", harnessSession: "t" });
+  await l.settled(chat, 4);
+  expect(await said()).toEqual([...stopped, "Anyone in the org."]);
+}, 30_000);
+
+test("a message that came before the turn's last call is no answer: it goes back like an empty end, and its words stay with the failure", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const interim = { exit: "done", final: "Let me check.", interim: true, harnessSession: "t" };
+  const task = await l.task(agent, { title: "Check the deploy" });
+  await ends(l, await box(l, task, 1), interim);
+  const second = await box(l, task, 2);
+  expect(second.spec.prompt).toStartWith("Your last turn ended with no final message.");
+  await ends(l, second, { exit: "done", final: "It is live.", harnessSession: "t" });
+  await l.settled(task);
+  expect((await l.comments(task)).map((c) => c.body)).toEqual(["It is live."]);
+  // A close, or a deliberate silence, before the last call still ends the run.
+  const quiet = await l.task(agent, { title: "Sweep" });
+  await ends(l, await box(l, quiet, 1), { ...interim, final: "NO_REPLY" });
+  await l.settled(quiet);
+  expect(await l.comments(quiet)).toEqual([]);
+  const closed = await l.task(agent, { title: "Tidy" });
+  await ends(l, await box(l, closed, 1), { ...interim, final: "Tidied." }, { calls: 1, close: "done" });
+  await l.settled(closed);
+  expect((await l.comments(closed)).map((c) => c.body)).toEqual(["Tidied."]);
 }, 30_000);
 
 // The turn prompt a run is launched with (ADR 0024): the owner's own words go in raw, everything else is data in a fence.
@@ -776,7 +832,7 @@ test("a security-scoped run naming the product repo is told to hand the finding 
   expect(mixedNote).toContain("work in any other repository named by the task goes ahead as usual");
 }, 30_000);
 
-test("any agent's run that only wrote a message, with no tool call, goes back once, then fails saying so", async () => {
+test("any agent's run that only wrote a message, with no tool call, goes back once and is retried once, then fails saying so", async () => {
   const l = await codexWorld();
   const crew = await l.agent("intake");
   const task = await l.task(crew, { title: "Read the three Linear issues and the Notion page" });
@@ -787,10 +843,14 @@ test("any agent's run that only wrote a message, with no tool call, goes back on
   expect(second.spec.prompt).toStartWith("You wrote a message and stopped, but nothing is done");
   await ends(l, second, { exit: "done", final: "Reading them now.", harnessSession: "t", steps: 0 }, { calls: 0 });
   await l.settled(task);
+  expect(await l.comments(task)).toEqual([]);
+  await retryNow(l, task);
+  for (const n of [3, 4]) await ends(l, await box(l, task, n), { exit: "done", final: "Reading them now.", harnessSession: "t", steps: 0 }, { calls: 0 });
+  await l.settled(task, 2);
   const said = (await l.comments(task)).map((c) => c.body).join("\n");
   expect(said).toContain("without using a tool");
   expect(said).not.toContain("Reading them now.");
-  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "only wrote a message, with no tool call", code: "no_call" }]);
+  expect(await l.q("select distinct state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "only wrote a message, with no tool call", code: "no_call" }]);
 }, 30_000);
 
 test("a chat's run carries the owner-day window, and a task whose volume was reclaimed starts a fresh thread", async () => {
