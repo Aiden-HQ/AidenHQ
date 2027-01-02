@@ -7,6 +7,16 @@ import { pruneKeys } from "../../src/events/index.ts";
 import { until } from "../until.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { MIN, HOUR, DAY, type S, run, account, replayed } from "../fixtures/sources-pass.ts";
+
+// Passes until the sweep has released the scope's expired claim: a pass skips a scope another transaction holds (the kernel's own
+// reconcile, on its first tick) and leaves it to the next one.
+const swept = (s: S) =>
+  until("the expired claim is released", async () => {
+    await s.api.due();
+    const sc = await s.scope();
+    return sc.live_run === null && sc;
+  });
+
 test("retention keeps 14 days of the ingest log and each scope's newest row, pass and retirement", () =>
   run({}, async (s) => {
     const ago = (d: number) => new Date(s.now().getTime() - d * DAY);
@@ -178,9 +188,7 @@ test("every pass runs from the scheduler with no engine run, and the sweep relea
     await s.api.due();
     expect((await s.scope()).live_run).toBe("held");
     await claim("dead", true);
-    await s.api.due();
-    const released = await s.scope();
-    expect(released.live_run).toBeNull();
+    const released = await swept(s);
     expect(released.live_until).toBeNull();
     expect(released.last_error).toBe("the pass's run ended without finishing");
   }), 30_000);
@@ -195,13 +203,7 @@ test("an expired claim is released with its interrupted pass finished, leaving n
     // A pass that wrote its start marker and died before finishing, its claim left to expire.
     await s.w.db.owner.pool.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, status) values ($1, 'test', $2, $3, 'running')", [s.w.ws, scope, new Date(s.now().getTime() - 60_000)]);
     await s.w.q("update core.source_scopes set live_run = 'dead', live_until = now() - interval '1 minute' where workspace_id = $1 and source = 'test' and account = 'acct' and scope = 'c1'", [s.w.ws]);
-    // Another pass may hold the scope's row: this one skips it, and the next releases it.
-    const released = await until("the expired claim is released", async () => {
-      await s.api.due();
-      const row = await s.scope();
-      return row.live_run === null && row;
-    });
-    expect(released.live_run).toBeNull();
+    const released = await swept(s);
     expect(released.last_error).toBe("the pass's run ended without finishing");
     expect(await s.w.q("select status from src_meta.ingest_run where source = 'test' and scope = $1 and status = 'running'", [scope])).toEqual([]);
     const finished = (await s.w.q("select error, status, finished_at from src_meta.ingest_run where source = 'test' and scope = $1 and error is not null order by id desc limit 1", [scope]))[0];

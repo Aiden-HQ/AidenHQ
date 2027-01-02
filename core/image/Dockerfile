@@ -10,7 +10,6 @@ FROM anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc
 FROM anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 AS grype
 
 FROM debian:sid-slim@sha256:519babd7eb8bea95d110bfcd2c322c1a4ddb453dcba0aec454073917eec5d28a
-LABEL aidenhq.keep=true
 # The distro's security upgrade, at build time (no per-package pins or floors); SECURITY_REFRESH is the one value a rebuild changes to re-run it.
 ARG SECURITY_REFRESH=unset
 RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && rm -rf /var/lib/apt/lists

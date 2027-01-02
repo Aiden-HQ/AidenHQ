@@ -34,6 +34,14 @@ test("an unscoped search covers the watched owners, a scoped one is sent as aske
   const answer = w.vendor.state.answer;
   w.vendor.state.answer = (r, n) => (q(r) === "repo:other/x is:pr is:open" ? { status: 200, body: { total_count: 3, incomplete_results: true, items: [] } } : answer(r, n));
   expect(await w.call("github_search_issues", { query: "repo:other/x is:pr is:open" })).toMatchObject({ kind: "ok", result: { total: 3, incomplete_results: true, items: [] } });
+  // A limit over the most a reply holds is read as that most, and the reply says more match.
+  let sent = "";
+  w.vendor.state.answer = (r) => {
+    sent = r.path;
+    return { status: 200, body: { total_count: 120, items: [] } };
+  };
+  expect(await w.call("github_search_issues", { query: "repo:other/x is:pr", limit: 100 })).toMatchObject({ kind: "ok", result: { total: 120, more: expect.stringContaining("narrow the query") } });
+  expect(sent).toContain("per_page=50");
   w.vendor.state.answer = answer;
   // With only the blocked owner watched, nothing is searched, and never all of GitHub.
   await w.setting("github_orgs", []);

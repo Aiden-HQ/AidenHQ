@@ -91,6 +91,8 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     return {
       id: String(c.id), type: kind === "secret" ? "dm" : kind, title: c.title, muted: isMuted(c.notif, scopes.get(s) ?? 0),
       folders: c.lists.flatMap(lists), archived: c.lists.some((l) => l._ === "chatListArchive"),
+      // TDLib announces a user before any chat names them.
+      bot: c.type._ === "chatTypePrivate" && bots.get(c.type.user_id) === true,
     };
   }
   const stored = (c: ChatState) => chatKind(c.type) !== "secret" && !o.excluded.has(c.id);

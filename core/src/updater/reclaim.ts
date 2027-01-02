@@ -103,7 +103,7 @@ export async function diskUsage(run: Run, folders: Record<string, string>, used:
 const HOUR = 60 * 60_000;
 export type Level = "settle" | "reserve" | "routine" | "tight";
 /** One rung: one-offs stopped at least `oneoffAgeMs` go (null: the step does not run), unused images older than `imageAgeMs`
- * (images.ts keeps the releases' and `aidenhq.keep` ones whatever their age, and every image younger than its FRESH_MS), and the
+ * (images.ts keeps the releases' and apps' ones whatever their age, and every image younger than its FRESH_MS), and the
  * build cache: untouched, aged a week then cut to its ceiling, or every unused record. */
 type Rung = { oneoffAgeMs: number | null; imageAgeMs: number; cache: "none" | "ceiling" | "all" };
 const LADDER: Record<Level, Rung> = {

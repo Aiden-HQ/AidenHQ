@@ -143,7 +143,7 @@ test("a box's name as a pod is a DNS label: kept when it is one, hashed apart wh
   expect(long).toBe(podName(`aidenhq-sbx-${"x".repeat(80)}-g1`));
 });
 
-// ── forward: the box-side forwarder against a kernel that dies mid-request: a read is sent again, a write never is.
+// ── forward: the box-side forwarder against a kernel that dies mid-request: a read is sent again, a write never is (the box is told to).
 const servers: http.Server[] = [];
 afterEach(() => {
   for (const s of servers.splice(0)) s.close();
@@ -175,7 +175,7 @@ test("box forwarding reaches the kernel's direct loopback port, not the board's 
   expect(seen).toEqual([{ path: "/sandbox/api/v1/models", launcher: "launcher-key" }]);
 });
 
-test("a read cut before its answer is sent again; a cut write is not", async () => {
+test("a read cut before its answer is sent again; a cut write is not, and its box is told to retry", async () => {
   const seen: string[] = [];
   // The kernel drops each route's first request without answering (as a killed kernel does), then answers.
   const kernel = http.createServer((req, res) => {
@@ -188,7 +188,7 @@ test("a read cut before its answer is sent again; a cut write is not", async () 
   const read = await fetch(`http://127.0.0.1:${box}/git/local/demo/bundle`);
   expect([read.status, await read.text()]).toEqual([200, "ok"]);
   const write = await fetch(`http://127.0.0.1:${box}/api/v1/responses`, { method: "POST", body: "{}" });
-  expect(write.status).toBe(502);
+  expect([write.status, write.headers.get("retry-after")]).toEqual([503, "5"]);
   expect(seen).toEqual(["GET /sandbox/git/local/demo/bundle", "GET /sandbox/git/local/demo/bundle", "POST /sandbox/api/v1/responses"]);
 });
 

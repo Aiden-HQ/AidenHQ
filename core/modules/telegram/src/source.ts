@@ -41,10 +41,12 @@ export const decl: SourceDecl = {
       ELSE 'https://web.telegram.org/a/#' || m.chat_id END AS url,
     COALESCE(m.mentions_me OR m.replies_to_me, false) AS to_owner,
     EXISTS (SELECT 1 FROM src_telegram.reaction r WHERE r.workspace_id = m.workspace_id AND r.chat_id = m.chat_id AND r.message_id = m.message_id AND r.reactions @> '[{"mine": true}]') AS owner_reacted,
-    (COALESCE(c.muted, false) OR COALESCE(c.archived, false) OR COALESCE(u.is_bot, false) OR COALESCE(m.sender_id = '777000', false)) AS ignore
+    (COALESCE(c.muted, false) OR COALESCE(c.archived, false) OR COALESCE(u.is_bot, false) OR COALESCE(p.is_bot, false) OR COALESCE(m.sender_id = '777000', false)) AS ignore
   FROM src_telegram.message m
   LEFT JOIN src_telegram.chat c ON c.workspace_id = m.workspace_id AND c.chat_id = m.chat_id
   LEFT JOIN src_telegram.users u ON u.workspace_id = m.workspace_id AND u.user_id = m.sender_id
+  -- A private chat's id is the other person's user id.
+  LEFT JOIN src_telegram.users p ON p.workspace_id = m.workspace_id AND p.user_id = m.chat_id AND c.type = 'dm'
   WHERE NOT COALESCE(m.deleted, false)`,
       comment: "Telegram messages in the shared chat shape: conversation, thread, who sent it, whether it is the owner's or names them.",
     },
