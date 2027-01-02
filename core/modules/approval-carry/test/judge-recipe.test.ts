@@ -180,7 +180,7 @@ test("an answer that breaks the schema, or a model failure, is an error and neve
   expect((await box({ M, A, B: M, H: edited }).run()).kind).toBe("error");
   // Past the model's context limit every time: decided, so it is a person's and never rated again.
   reset(() => ({ status: 400, error: "This endpoint's maximum context length is 262144 tokens. However, you requested about 900000 tokens.", items: [] }));
-  expect(await box({ M, A, B: M, H: edited }).run()).toMatchObject({ kind: "rated", rating: "different", change: expect.stringContaining("too large") });
+  expect(await box({ M, A, B: M, H: edited }).run()).toMatchObject({ kind: "rated", rating: "different", change: expect.stringContaining("more than the checker's model can hold") });
   const reason = "r".repeat(2_000);
   reset(() => answer({ rating: "same_intent", reason }));
   expect(await box({ M, A, B: M, H: edited }).run()).toMatchObject({ kind: "rated", reason });

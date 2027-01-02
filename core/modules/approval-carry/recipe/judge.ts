@@ -223,8 +223,8 @@ export async function judge(ws: string, out: string, spec: JudgeSpec, env: { bas
     if (r.incomplete) return { kind: "error", why: `the judge's answer was cut off (${r.incomplete})` };
     return answerOf(r.text, r.model || spec.model);
   } catch (e) {
-    // The same change overflows the model every time: a person's to look at, not an outage to try again.
-    if (e instanceof ModelError && TOO_LONG.test(e.message)) return { kind: "rated", rating: "different", reason: e.message, change: "the change is too large for the checker's model to read", model: spec.model };
+    // Reading the same change again overflows again: a person's to look at, not an outage to try again.
+    if (e instanceof ModelError && TOO_LONG.test(e.message)) return { kind: "rated", rating: "different", reason: e.message, change: "reading the change took more than the checker's model can hold", model: spec.model };
     return { kind: "error", why: String(e instanceof Error ? e.message : e).split("\n")[0]?.slice(0, 500) ?? "the judge failed" };
   } finally {
     h?.done();

@@ -29,4 +29,4 @@ If that release is still the one running, rerun the report's read-only reproduct
 
 - Check that the running release has the closing fix (`fleet_status`'s `product` commit). Until it does, the defect still happening is expected: leave the issue closed.
 - With the fix running but its path not exercised since, say on the issue what would exercise it and leave a recheck armed (`remind_at`). Done means the path ran live.
-- If the defect still happens with the fix running, its issue is open when you finish: reopen it, or `github_product_issue` files one linked successor.
+- If the defect still happens with the fix running, an open issue carries it when you finish: reopen the old one or report it again (`github_product_issue`), under a new fingerprint naming the old issue when that one was closed as not planned or a duplicate.

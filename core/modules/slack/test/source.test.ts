@@ -408,7 +408,7 @@ test("the weekly scope tombstones what Slack no longer returns, and only after r
   const tape = tapeEnv();
   const parent = { type: "message", subtype: "tombstone", text: "This message was deleted.", user: "USLACKBOT", ts: "1701000300.000100", thread_ts: "1701000300.000100" };
   const polled = await walk({ ...tape, api: async (method, params) => (method === "conversations.history" ? { ok: true, messages: [parent] } : tape.api(method, params)) }, "D1");
-  expect(polled.items.filter((i) => i.events || i.tombstone)).toMatchObject([{ tombstone: true, row: { ts: parent.ts, deleted: true, text: null }, requiredBy: ["intake"], events: [{ id: `D1:${parent.ts}:deleted`, deleted: true }] }]);
+  expect(polled.items.filter((i) => i.events || i.tombstone)).toMatchObject([{ at: ISO(NOW), tombstone: true, row: { ts: parent.ts, deleted: true, text: null }, requiredBy: ["intake"], events: [{ id: `D1:${parent.ts}:deleted`, deleted: true }] }]);
   // A tombstone is the message's last revision for Intake, and tagged as the row it retires.
   expect(last.page.items.find((i) => i.tombstone)).toMatchObject({ requiredBy: ["intake"], events: [{ ns: "T1", id: "D1:1701000299.000100:deleted", deleted: true }] });
   // The weekly pass announces nothing else: what a poll missed is the ordinary walk's.

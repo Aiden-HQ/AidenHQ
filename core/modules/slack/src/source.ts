@@ -568,13 +568,14 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     const read = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread, ...(staged ? { media: staged } : {}) }), channel, ts, owner) : w.tombstone ? messageEvent(m, channel, type, undefined, { team }) : null;
     const facts = read?.event.addressing;
     const mapped = read && facts && ownerBefore && facts.owner_in_thread === false ? { ...read, event: { ...read.event, addressing: { ...facts, owner_in_thread: true } } } : read;
-    // An edited message is news at its edit's time, not at the original post's (a poll past `live_since` must announce the edit).
+    // An edited message is news at its edit's time, not at the original post's (a poll past `live_since` must announce the edit), and a
+    // deleted one when a live poll sees it.
     const edited = isObj(m.edited) ? tsDate(m.edited.ts) : null;
     const needed = mapped?.needed ?? (type === "im" || type === "mpim" || (owner !== undefined && m.user === owner));
     const e = mapped?.event;
     if (eventOnly && !e) return;
     items.push({
-      at: (e && edited) || tsDate(ts) || iso(now),
+      at: (w.tombstone && walk === "live" ? iso(now) : e && edited) || tsDate(ts) || iso(now),
       ...(eventOnly ? {} : { table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}) }),
       ...(e ? { events: [e] } : {}),
       requiredBy: needed ? ["intake"] : [],
