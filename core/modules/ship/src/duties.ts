@@ -11,6 +11,7 @@
 // Every read stops at the call's room (the SDK's `passRead`); the calls a pass returns are filed after it answers.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { backoff, deliverOnce, isPassCut, PASS_RESERVE_MS, PassCut, passRead, passRoom, retryAtOf, z } from "@aidenhq/core-sdk";
+import { passTx as boundedTx } from "@aidenhq/core-sdk/official";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
 import { call, QUIET_MARKER, storedEffects, type Effect, type Query } from "./intake.ts";
 import type { Cfg } from "./settings.ts";
@@ -32,35 +33,8 @@ const DEFER = { firstMs: 1_000, maxMs: 60_000 };
 const deferMs = (cuts: number) => (cuts <= 1 ? 0 : backoff(cuts - 1, DEFER));
 const nudgeWords = (days: number, closeIn: number, author: string) => `This pull request has been quiet for ${days} days. It will be closed in ${closeIn} more days unless there is new activity from @${author}.`;
 
-/** A transaction in the work pass: its body commits only when it finishes with room left. If the room runs out while a read is
- *  in flight, the pass stops waiting and the transaction rolls back rather than committing work the pass gave up on. */
-export async function passTx<T>(ctx: HostApi, what: string, run: (q: Query) => Promise<T>, o: { reserve?: number } = {}): Promise<T> {
-  // The host reads inside a transaction cut themselves at PASS_RESERVE_MS; this timer is the backstop for a slow database
-  // statement, leaving enough of the call to record the deferral and answer.
-  const room = ctx.call.deadline() - Date.now() - (o.reserve ?? 3_000);
-  if (room <= 0) throw new PassCut(what);
-  let cut = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const tx = ctx.db.tx(async ({ query }) => {
-    const out = await run(query);
-    if (cut) throw new PassCut(what);
-    return out;
-  });
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      cut = true;
-      reject(new PassCut(what));
-    }, room);
-  });
-  try {
-    return await Promise.race([tx, timeout]);
-  } catch (err) {
-    if (isPassCut(err)) void tx.catch(() => undefined);
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-}
+/** The SDK's bounded transaction, with 3 s of the call kept after it. */
+export const passTx: typeof boundedTx = (ctx, what, run, o) => boundedTx(ctx, what, run, { reserve: 3_000, ...o });
 
 /** The pass's own state: `at` when a read met a budget GitHub said is used up (its reset, epoch ms), so the rest of the tick waits for
  *  the next one; `stopped` when a phase ran out of room and left the rest to the next pass; `until` the end of this duty's share of

@@ -1,9 +1,10 @@
 import { isPassCut, passRead, z } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
+import { passTx } from "@aidenhq/core-sdk/official";
 import type { Effect } from "./previews.ts";
 import { CLAIM_STALE_S } from "./incidents.ts";
 import { ownerOf } from "./deploy.ts";
-import { inPass, passTx, WRITE_RESERVE_MS, type Query } from "./pass.ts";
+import { inPass, WRITE_RESERVE_MS, type Query } from "./pass.ts";
 
 // The periodic health tick: every deployed app is looked at once a minute, an outage opens
 // one incident (coalesced) and a healthy look closes it. The probe is the launcher's own status read; one that cannot be made at all

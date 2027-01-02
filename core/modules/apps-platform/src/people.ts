@@ -1,6 +1,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isPassCut, passRead, z } from "@aidenhq/core-sdk";
-import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
+import { passTx } from "@aidenhq/core-sdk/official";
+import { inPass, WRITE_RESERVE_MS } from "./pass.ts";
 import { Refused, parse, who } from "./util.ts";
 
 // People across sources: `person` (one row per human) and `person_identity` (a source's user

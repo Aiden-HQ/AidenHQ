@@ -15,12 +15,12 @@ repository whose admins opt in. It is off by default and independent of Ship.
 - **Protected paths** (the whole list): `.github/workflows/`, `CODEOWNERS`, `.gitattributes`, `.gitmodules`. A change that came
   only from the base, or a PR edit reverted to the base, is not the PR's change. There are no size or file limits.
 - **The judge** reads everything a reviewer would (the PR's text, review threads, the approved diff, the current diff, the
-  change since `A`, the code at both versions) through read-only tools in a credential-free box. It rates `trivial`,
+  change since `A` without the base's own updates, the code at both versions) through read-only tools in a credential-free box. It rates `trivial`,
   `same_intent` or `different` and leans toward carrying unless a reviewer would plausibly want to see the change. It judges by
   what the code does, not what the text says. The model is a per-repo setting.
 - **A judge error, a timeout or a refused receipt is never a pass.** The check fails as an outage, says so, and is rated again
   by the module's retry clock: the feed's `github.pr_state` snapshot (at least every 15 minutes) marks it due, after 5 minutes
-  doubling to 6 hours, with no attempt cap. The same snapshot catches a push, retarget or review whose event was missed.
+  doubling to 6 hours, with no attempt cap. A change that overflows the model's context is no outage: it needs a person, and is not rated again. The same snapshot catches a push, retarget or review whose event was missed.
 - **Bound to the merge.** A verdict is bound to the PR, head, target, base, settings and the reviews it read.
   `approval_carry_verify` recomputes that binding right before a merge or an enqueue.
 - **Dismissal.** `approval_carry_dismiss` (enforce only, and only while the check fails for approvals it could not carry)

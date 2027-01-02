@@ -14,7 +14,7 @@ const root = mkdtempSync(join(tmpdir(), "approval-judge-test-"));
 const recipe = join(root, "recipe");
 let judge: Judge["judge"];
 let sent: { first: string; inputs: Item[][] }[] = [];
-let script: ((input: Item[]) => { status?: number; items: Item[] })[] = [];
+let script: ((input: Item[]) => { status?: number; error?: string; items: Item[] })[] = [];
 let server: ReturnType<typeof Bun.serve>;
 
 beforeAll(async () => {
@@ -28,8 +28,8 @@ beforeAll(async () => {
       sent.push({ first: String(first?.content ?? ""), inputs: [body.input] });
       const step = script[sent.length - 1];
       if (!step) return new Response("no script", { status: 500 });
-      const { status, items } = step(body.input);
-      if (status) return new Response("{}", { status });
+      const { status, error, items } = step(body.input);
+      if (status) return Response.json({ error: { message: error } }, { status });
       const events = [...items.map((item) => ({ type: "response.output_item.done", item })), { type: "response.completed", response: { model: "fake-judge", output: items, usage: { input_tokens: 1, output_tokens: 1 } } }];
       return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
     },
@@ -135,6 +135,30 @@ test("a renumbered migration goes to the model, which reads the PR text whole th
   expect(sent[0]?.first).not.toContain("Add the export");
 });
 
+test("the change since the approval leaves out the base's own updates and hides nothing the author did, in a conflict or outside one", async () => {
+  const lines = (o: Record<number, string> = {}) => Array.from({ length: 30 }, (_, i) => o[i] ?? `line ${i}`).join("\n") + "\n";
+  const m: Files = { "src/app.ts": lines(), "src/auth.ts": lines(), "src/old.ts": lines(), "src/pick.ts": lines(), "src/base.ts": "a\n" };
+  const a: Files = { ...m, "src/app.ts": lines({ 3: "approved" }), "src/pick.ts": lines({ 3: "approved pick" }) };
+  delete a["src/old.ts"];
+  const b: Files = { ...m, "src/app.ts": lines({ 3: "from the base" }), "src/auth.ts": lines({ 9: "base check" }), "src/old.ts": lines({ 3: "base fix" }), "src/pick.ts": lines({ 3: "base pick" }), "src/base.ts": "BASE-ONLY\n" };
+  // The merge resolves app.ts and slips a change in beside it, drops the base's check from a file with no conflict, brings back the file
+  // the approval deleted, and keeps its own side of pick.ts.
+  const head: Files = { ...b, "src/app.ts": lines({ 3: "approved and from the base", 25: "HIDDEN" }), "src/auth.ts": lines(), "src/pick.ts": a["src/pick.ts"] ?? "" };
+  let since = "";
+  const ask = [() => call(["diff", { which: "since_approved" }]), (input: Item[]) => {
+    since = String(input.filter((i) => i.type === "function_call_output").at(-1)?.output);
+    return answer({ rating: "different", reason: "adds a line", change: "adds HIDDEN" });
+  }];
+  reset(...ask);
+  expect(await box({ M: m, A: a, B: b, H: head }).run()).toMatchObject({ kind: "rated", rating: "different" });
+  for (const shown of ["+HIDDEN", "-approved\n", "+approved and from the base", "-base check", "+base fix", '"src/app.ts"\n"src/old.ts"\n"src/pick.ts"']) expect(since).toContain(shown);
+  for (const left of ["BASE-ONLY", "<<<<<<<", ">>>>>>>"]) expect(since).not.toContain(left);
+  // Conflict markers the author committed are the author's change.
+  reset(...ask);
+  await box({ M: m, A: a, B: b, H: { ...head, "src/app.ts": lines({ 3: "<<<<<<< ours\napproved\n=======\nfrom the base\n>>>>>>> theirs" }) } }).run();
+  expect(since).toContain("+<<<<<<< ours");
+});
+
 test("one folder serves two shas, and a sha equal to the head is the workspace", async () => {
   reset(() => answer({ rating: "trivial", reason: "no change" }));
   const head = { ...A, "src/app.ts": "export const v = 2; // note\n" };
@@ -154,6 +178,9 @@ test("an answer that breaks the schema, or a model failure, is an error and neve
   expect((await box({ M, A, B: M, H: edited }).run()).kind).toBe("error");
   reset(() => ({ status: 500, items: [] }));
   expect((await box({ M, A, B: M, H: edited }).run()).kind).toBe("error");
+  // Past the model's context limit every time: decided, so it is a person's and never rated again.
+  reset(() => ({ status: 400, error: "This endpoint's maximum context length is 262144 tokens. However, you requested about 900000 tokens.", items: [] }));
+  expect(await box({ M, A, B: M, H: edited }).run()).toMatchObject({ kind: "rated", rating: "different", change: expect.stringContaining("more than the checker's model can hold") });
   const reason = "r".repeat(2_000);
   reset(() => answer({ rating: "same_intent", reason }));
   expect(await box({ M, A, B: M, H: edited }).run()).toMatchObject({ kind: "rated", reason });

@@ -24,9 +24,12 @@ test("a live message and its later edit are one id with two revisions; an unfurl
 });
 
 test("a deletion is the message's last revision, so Intake can retire what it made of it", () => {
-  const gone = eventOf({ team_id: "T1", event: { type: "message", subtype: "message_deleted", channel: "C1", deleted_ts: "1701000300.000100" } }, "UOWNER", undefined);
-  expect(gone?.event).toMatchObject({ ns: "T1", id: "C1:1701000300.000100:deleted", object: "C1:1701000300.000100", kind: "message", deleted: true });
-  expect(gone?.event.text).toBeUndefined();
+  const gone = (event: object) => eventOf({ team_id: "T1", event: { type: "message", channel: "C1", channel_type: "channel", ...event } }, "UOWNER", undefined);
+  const deleted = gone({ subtype: "message_deleted", deleted_ts: "1701000300.000100" });
+  expect(deleted).toEqual({ needed: true, event: { connection: "slack", ns: "T1", resource: "C1", id: "C1:1701000300.000100:deleted", object: "C1:1701000300.000100", kind: "message", deleted: true } });
+  // A deleted thread parent stays in Slack as a tombstone: the same deletion, never a message of its own.
+  const tombstone = { type: "message", subtype: "tombstone", text: "This message was deleted.", user: "USLACKBOT", hidden: true, ts: "1701000300.000100", thread_ts: "1701000300.000100", reply_count: 1 };
+  expect(gone({ subtype: "message_changed", ts: "1701000600.000100", message: tombstone })).toEqual(deleted);
 });
 
 test("the owner's task emoji is a pin and any other emoji they add a reaction; another person's, one taken back and an acknowledgement are none", () => {

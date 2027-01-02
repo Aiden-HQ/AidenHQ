@@ -1,7 +1,8 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isPassCut, passRead, z } from "@aidenhq/core-sdk";
+import { passTx } from "@aidenhq/core-sdk/official";
 import { Changed, reconcileBuilds } from "./builds.ts";
-import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
+import { inPass, WRITE_RESERVE_MS } from "./pass.ts";
 import { pendingDeploys } from "./pending.ts";
 import { DUE, DueFields, due, type DueEffect } from "./util.ts";
 
