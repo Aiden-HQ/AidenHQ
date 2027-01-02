@@ -16,7 +16,7 @@
 
 ## Origin
 
-<!-- `instance=<instance_name> agent=<agent_key>` for a PR from an AidenHQ agent, or `human`. -->
+<!-- `instance=<instance_id> agent=<agent_key>` for a PR from an AidenHQ agent, or `human`. -->
 
 ## Checklist
 

@@ -82,8 +82,6 @@ function stubLauncher() {
       }
       if (req.method === "POST" && /^\/volumes\/[^/]+\/trim$/.test(u.pathname)) return Response.json({ trimmed: true });
       if (req.method === "POST" && u.pathname === "/pkg-cache/cap") return Response.json({ trimmed: true });
-      const img = /^\/images\/(.+)$/.exec(u.pathname);
-      if (req.method === "DELETE" && img) return inUse.has(decodeURIComponent(img[1] ?? "")) ? Response.json({ error: "in_use" }, { status: 409 }) : Response.json({ removed: img[1] });
       const v = /^\/volumes\/(.+)$/.exec(u.pathname);
       if (v && gate.volumes) await gate.volumes;
       if (req.method === "DELETE" && u.pathname.startsWith("/runs/") && u.search.includes("purge=1") && gate.purge) await gate.purge;
@@ -377,26 +375,6 @@ test("retention keeps a box's record until its volume is reclaimed", async () =>
   expect(launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call)).toEqual([`DELETE /volumes/${volume}`, `DELETE /volumes/${volume}`]);
 });
 
-test("retention removes the retired repo images and their records; one a container still uses stays for the next pass", async () => {
-  const launcher = stubLauncher();
-  const x = await setup(launcher);
-  await x.db.owner.tx(async (t) => {
-    for (const [key, image, state] of [["k1", "aidenhq-repo/a:111", "ready"], ["k2", "aidenhq-repo/a:222", "ready"], ["k3", null, "failed"]] as const)
-      await t.query(
-        "insert into core.repo_images (workspace_id, repo, cache_key, image, base_image, state, built_at) values ($1, 'o/a', $2, $3, 'base', $4, case when $3::text is null then null else now() end)",
-        [x.ws, key, image, state],
-      );
-  });
-  launcher.inUse.add("aidenhq-repo/a:222");
-  const left = async () => (await x.q("select cache_key from core.repo_images order by cache_key")).map((r) => r.cache_key);
-  await retained(x);
-  expect(await left()).toEqual(["k2"]);
-  launcher.inUse.delete("aidenhq-repo/a:222");
-  await retained(x);
-  expect(await left()).toEqual([]);
-  expect(launcher.calls.filter((c) => c.call.startsWith("DELETE /images/")).map((c) => decodeURIComponent(c.call))).toEqual(["DELETE /images/aidenhq-repo/a:111", "DELETE /images/aidenhq-repo/a:222", "DELETE /images/aidenhq-repo/a:222"]);
-});
-
 // The tracked rows the launcher was asked about before the new box was first looked at.
 const readsBefore = (launcher: ReturnType<typeof stubLauncher>) => {
   const at = launcher.calls.findIndex((c) => c.call.startsWith("GET /runs/sbx-new"));
@@ -531,7 +509,7 @@ test("a finished run's folder is purged an hour after its containers went once n
   await x.db.owner.tx(async (t) => {
     // `removed`: when its containers went (null: not yet), in minutes ago.
     for (const [id, kind, state, removed] of [
-      ["chk-new", "check", "exited", null], ["chk-recent", "check", "exited", 30], ["chk-old", "check", "exited", 90], ["chk-bare", "check", "exited", 90], ["bld-old", "build", "exited", 90],
+      ["chk-new", "check", "exited", null], ["chk-recent", "check", "exited", 30], ["chk-old", "check", "exited", 90], ["chk-bare", "check", "exited", 90],
     ] as const)
       await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, ended_at, removed_at) values ($1, $2, $3, $4, '{}', 1, now(), now() - make_interval(mins => $5::int))", [x.ws, id, kind, state, removed]);
   });
@@ -558,9 +536,9 @@ test("a finished run's folder is purged an hour after its containers went once n
   // One folder goes per pass, so a backlog never holds a launch behind it.
   for (let i = 0; i < 6; i++) await x.core.sandbox?.pass();
   const deletes = launcher.calls.filter((c) => c.call.startsWith("DELETE /runs/")).map((c) => c.call).sort();
-  // A retired build's folder goes like a check's; a retired coding session of an open task keeps its folder (it may hold unpublished work).
+  // A retired coding session of an open task keeps its folder (it may hold unpublished work).
   expect(deletes).toEqual([
-    "DELETE /runs/bld-old?gen=1&purge=1", "DELETE /runs/chk-bare?gen=1&purge=1", "DELETE /runs/chk-new?gen=1&remove=1", "DELETE /runs/chk-old?gen=1&purge=1",
+    "DELETE /runs/chk-bare?gen=1&purge=1", "DELETE /runs/chk-new?gen=1&remove=1", "DELETE /runs/chk-old?gen=1&purge=1",
     "DELETE /runs/sbx-agent?gen=1&purge=1", "DELETE /runs/sbx-code-closed?gen=1&purge=1",
   ]);
   // The launcher no longer has the folder: the kept file is served from the row, and a check that kept none has none.

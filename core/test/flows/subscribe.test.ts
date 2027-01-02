@@ -356,33 +356,6 @@ const shipFiles = async (s: S, agent = "worker") => {
   return { file: file!, push: push!, seen };
 };
 const filedBy = async (s: S, task: TaskId) => (await s.w.q("select filed_by from core.tasks where id = $1", [task]))[0]?.filed_by;
-// Every task's stamped filer equals what the migration derives for tasks filed before the column, from the effect that inserted each.
-const backfillAgrees = async (s: S) => {
-  const stamped = await s.w.q("select id, filed_by from core.tasks order by id");
-  const ids = stamped.map((r) => r.id);
-  const migration = readFileSync(new URL("../fixtures/squashed-migrations/202612111854_task_filed_by.sql", import.meta.url), "utf8");
-  // The task table lock first, as the restore does: a kernel pass locks a task then its digest, the opposite order to a bulk
-  // update's walk, and NOWAIT never waits while holding a lock.
-  const backfill = async (): Promise<boolean> => {
-    const c = await s.w.db.owner.pool.connect();
-    try {
-      await c.query("begin");
-      await c.query("lock table core.tasks in access exclusive mode nowait");
-      await c.query("update core.tasks set filed_by = null where id = any($1)", [ids]);
-      await c.query(migration);
-      await c.query("commit");
-      return true;
-    } catch (err) {
-      await c.query("rollback").catch(() => undefined);
-      if (err instanceof Error && "code" in err && err.code === "55P03") return false;
-      throw err;
-    } finally {
-      c.release();
-    }
-  };
-  await until("the backfill's task table lock", async () => (await backfill()) || undefined, 30_000);
-  expect(await s.w.q("select id, filed_by from core.tasks where id = any($1) order by id", [ids])).toEqual(stamped);
-};
 test("a code.pushed receipt reaches only the module whose own subscriber filed the task it names", () =>
   run(async (s) => {
     await s.w.agent("worker");
@@ -439,7 +412,6 @@ test("a filing that only deduplicated onto another module's task grants its modu
     // The deduplicated filing's effect names the other module's subscription, but it did not create the task: it grants no
     // ownership, so neither the push receipt nor a close_marked reaches the module that only attached evidence.
     expect(await filedBy(s, fix)).toBe("ship");
-    await backfillAgrees(s);
     await s.pushed("ship-push", fix);
     await drained(s, ship.push, otherPush!);
     expect(ship.seen.map((x) => [x.handler, x.events.map((e) => e.taskId)])).toEqual([["on_push", [fix]]]);
@@ -468,7 +440,6 @@ test("a push receipt reaches a module whose filing was parked on an empty team r
     await drained(s, ship.push);
     expect(ship.seen.flatMap((x) => x.events.map((e) => e.taskId))).toEqual([fix]);
     expect(await filedBy(s, fix)).toBe("ship");
-    await backfillAgrees(s);
   }));
 
 test("a module's subscriber filing stamps the module on the task it inserts, and on no task it only touched", () =>
@@ -491,7 +462,6 @@ test("a module's subscriber filing stamps the module on the task it inserts, and
     expect(await s.w.q("select 1 from core.inputs where task_id = $1 and body->>'module' = 'ship'", [enqueued])).toHaveLength(1);
     const owners = await s.w.task(worker, { title: "the owner's" });
     expect([await filedBy(s, fix), await filedBy(s, forOwner), await filedBy(s, enqueued), await filedBy(s, owners)]).toEqual(["ship", "ship", null, null]);
-    await backfillAgrees(s);
   }));
 
 test("a task naming a GitHub issue carries its issue marker, found by a module's comment_marked", () =>

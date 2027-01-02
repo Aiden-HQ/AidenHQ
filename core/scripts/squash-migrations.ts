@@ -1,7 +1,7 @@
 // `bun scripts/squash-migrations.ts <release>`: squashes the core migrations that core release `<release>` packaged into the next
 // baseline (ADR 0042). Run it from a checkout whose main holds that release's files unedited, with core/compose.dev.yaml's Postgres up (`bun run db` where Docker is).
-// It writes `migrations/<NNNN>_baseline.sql`, moves the squashed files to `test/fixtures/squashed-migrations/` (the equivalence
-// test's old chain), and names the new file in `BASELINE_MIGRATION`. The release that ships it is cut as a required stop whose
+// It writes `migrations/<NNNN>_baseline.sql`, moves the squashed files to `test/fixtures/squashed-migrations/` (the old chain
+// for the tests that prove the swap: core-2026.12.30's core/test/updater/ledger.test.ts has them), and names the new file in `BASELINE_MIGRATION`. The release that ships it is cut as a required stop whose
 // `min_from` is `<release>` ([R:core.migrations-forward]).
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";

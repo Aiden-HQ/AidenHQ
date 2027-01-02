@@ -103,7 +103,7 @@ checks.
   body in the form's layout (`### <Field label>` then the value) so it parses, and fill every required field: product
   release or sha, module and version, reproduction, evidence, origin and fingerprint.
   PRs fill `.github/pull_request_template.md`.
-- **Name where it came from.** Origin is `instance=<instance_name> agent=<agent_key>` (or `human`), in the issue's Origin
+- **Name where it came from.** Origin is `instance=<instance_id> agent=<agent_key>` (or `human`), in the issue's Origin
   field and the PR's `## Origin` section. Instance and agent names are fine to share; nothing else about the owner is.
 - **Dedupe before filing.** The fingerprint is `aidenhq-fp:` plus the first 16 hex characters of the sha256 of
   `<module>|<symptom>`, where the symptom is the error line or behaviour, lower-cased, with numbers, ids, paths and
