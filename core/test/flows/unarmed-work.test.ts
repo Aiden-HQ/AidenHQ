@@ -342,7 +342,8 @@ test("a retried execution of an already-reported item is reported again to its f
 }, 30_000);
 
 test("a refusal that parks the item goes to the filing module once, and the owner is still told of the install's limit", async () => {
-  w = await world();
+  // No room, as the refusal says: with room the kernel's minutely pass would run the item again, and that run is reported too.
+  w = await world({ limits: { dayUsd: 0, monthUsd: 0 } });
   const a = await w.agent("a");
   const settler = await w.agent("steward", true);
   w.bodies.set(a, async () => {
