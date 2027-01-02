@@ -195,8 +195,12 @@ test("an expired claim is released with its interrupted pass finished, leaving n
     // A pass that wrote its start marker and died before finishing, its claim left to expire.
     await s.w.db.owner.pool.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, status) values ($1, 'test', $2, $3, 'running')", [s.w.ws, scope, new Date(s.now().getTime() - 60_000)]);
     await s.w.q("update core.source_scopes set live_run = 'dead', live_until = now() - interval '1 minute' where workspace_id = $1 and source = 'test' and account = 'acct' and scope = 'c1'", [s.w.ws]);
-    await s.api.due();
-    const released = await s.scope();
+    // Another pass may hold the scope's row: this one skips it, and the next releases it.
+    const released = await until("the expired claim is released", async () => {
+      await s.api.due();
+      const row = await s.scope();
+      return row.live_run === null && row;
+    });
     expect(released.live_run).toBeNull();
     expect(released.last_error).toBe("the pass's run ended without finishing");
     expect(await s.w.q("select status from src_meta.ingest_run where source = 'test' and scope = $1 and status = 'running'", [scope])).toEqual([]);
