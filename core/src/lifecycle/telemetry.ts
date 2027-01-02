@@ -255,10 +255,13 @@ export function startTelemetry(d: Deps) {
     for (const e of recoveries) {
       const b = ConnBody.parse(e.body);
       const scope = moveOf(b)?.scope;
+      const part = partOf(b);
+      // A row from before parts were logged does not say which account moved.
+      if ((scope === "account" || scope === "need") && part === null) continue;
       let start: Date | null = null;
       let cause: Reason | null = null;
       for (const r of rows) {
-        if (r.connection !== b.connection || r.move.scope !== scope || r.part !== partOf(b) || r.position >= e.position) continue;
+        if (r.connection !== b.connection || r.move.scope !== scope || r.part !== part || r.position >= e.position) continue;
         if (r.move.to === "connected") [start, cause] = [null, null];
         else {
           if (r.move.from === "connected") start ??= r.at;
