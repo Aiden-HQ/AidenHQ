@@ -421,6 +421,8 @@ export const SessionResult = z
     // The turn ended interrupted with no error (Codex cancelled an in-flight request when a mid-run comment steered it): the
     // saved thread resumes, so the kernel resumes the item instead of failing it.
     interrupted: z.literal(true).optional(),
+    // `final` came before the turn's last call, with no message after it: words on the way, not its answer.
+    interim: z.literal(true).optional(),
   });
 export type SessionResult = z.infer<typeof SessionResult>;
 

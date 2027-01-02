@@ -60,7 +60,7 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
     edit, commit or run for 35 minutes, or one identical read 20 times with none between), sets the box's stop reason
     `progress` and the reason's words on its run state. The run comes back as legacy's scheduled retry did, a wake of the
     task 2, 4, 8, 16 and 30 minutes later, and says nothing; the sixth run in a row it stops gets
-    `**Stopped:** <reason>. Rethink the approach, or say **continue** to pick up where it stopped.`
+    `**Stopped:** <reason>. It won't try again by itself: reply here to have it go on.`
   - The reply, close note and `NO_REPLY` follow legacy's `outcome()`.
   - The run's computer asks modules' box ops (legacy's job tools: the UI review's sign-in and evidence) as a coding session
     does, never from an untrusted run. Its named repos count as at their default branch only in the first box on a fresh

@@ -48,7 +48,7 @@ test("a stuck task gets settled: the settler reads it in fleet_status and moves 
   const b = await l.agent("b");
   const c = await l.agent("c");
   // b's task ran once and was left open with nothing armed: nobody is moving it, and the core has said so once.
-  l.replyAs(b, { events: answer("Started.") });
+  l.replyAs(b, { events: calls(call("b1", "core__task_get", {})) }, { events: answer("Started.") });
   const stuck = await l.task(b, { title: "export the report" });
   await l.settled(stuck);
   await until("the unarmed report", async () => ((await l?.q("select 1 from core.effects where kind = 'episode'"))?.length ?? 0) > 0);
@@ -152,6 +152,10 @@ test("fleet_status bounds each module-wait batch by the remaining budget and res
   const made: TaskId[] = [];
   for (let i = 0; i < 12; i++) made.push(await l.task(b, { title: `stuck ${i}` }));
   for (const t of made) await l.settled(t);
+  // Each run only wrote a message, so it is retried once before it is left.
+  await l.q("update core.pending set due_at = now() where task_id = any($1::uuid[])", [made]);
+  await l.core.pass();
+  for (const t of made) await l.settled(t, 2);
   const numbers = (await l.q("select number from core.tasks where id = any($1::uuid[]) order by number", [made])).map((r) => Number(r.number));
   expect(numbers).toHaveLength(12);
   await until("all 12 unarmed reports", async () => Number((await l!.q("select count(*)::int as n from core.effects where kind = 'episode' and workspace_id = $1", [l!.ws]))[0]?.n) >= 12);
@@ -1812,7 +1816,7 @@ test("the settler restarts a parked task it holds once, with its own comment as 
   };
   const fail = async (b: { id: string; wait: string }) => {
     await l!.tx(async (t) => {
-      await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = '{}', ended_at = now() where id = $1", [b.id, JSON.stringify({ exit: "harness_failed", final: "", why: "boom" })]);
+      await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = '{}', ended_at = now() where id = $1", [b.id, JSON.stringify({ exit: "harness_failed", final: "", why: "boom", unreachable: true })]);
       await resumeWait(t, b.wait, { exited: true });
     });
   };

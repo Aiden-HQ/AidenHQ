@@ -209,6 +209,8 @@ export const codex: Harness = {
   async run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
     const env = { ...process.env, CODEX_HOME: o.stateDir, AIDENHQ_SANDBOX_TOKEN: o.token };
     let said = "";
+    // A call began after the last message: Codex ends the turn on the next response, which may hold no message at all.
+    let interim = false;
     let failure = "";
     let failureTerminal = false;
     let failureOverflow = false;
@@ -363,7 +365,8 @@ export const codex: Harness = {
           }
         }
         else if (m.method === "item/started" && m.params?.item?.type === "userMessage") read(m.params.item.content);
-        else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
+        else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) [said, interim] = [m.params.item.text.trim(), false];
+        else if (m.method === "item/started" && (CALLS.has(m.params?.item?.type ?? "") || m.params?.item?.type === "collabAgentToolCall")) interim = said !== "";
         else if (m.method === "item/agentMessage/delta" && typeof m.params?.delta === "string" && m.params.delta) o.delta?.(m.params.delta);
       },
     });
@@ -416,7 +419,7 @@ export const codex: Harness = {
         if (proc.timedOut()) return withTimes({ exit: "timeout", final: said, session });
         return failed(failure || `codex app-server exited (${result.exited})`, failureOverflow, failureNonResumable);
       }
-      if (result.status === "completed") return withTimes({ exit: "done", final: said, session, steps });
+      if (result.status === "completed") return withTimes({ exit: "done", final: said, session, steps, ...(interim ? { interim: true as const } : {}) });
       // No error and no terminal failure notification: Codex cancelled the turn and saved its thread, so the kernel resumes the item.
       if (result.status === "interrupted" && !result.error && !failureTerminal) return withTimes({ exit: "failed", final: "the turn ended interrupted", session, steps, interrupted: true });
       return failed(

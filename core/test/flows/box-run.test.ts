@@ -340,8 +340,8 @@ test("a held input ask looks once, waits for a comment on its own task, and look
 // `n` earlier runs of the task that the watchdog stopped, as the box in `from` records them.
 async function stoppedBefore(l: LoopWorld, from: { id: string }, n: number) {
   await l.q(
-    `insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, stop_reason, spec, ended_at, created_at)
-     select workspace_id, 'old' || g || '-' || id, kind, work_item, agent_id, task_id, 'exited', 'progress', spec, now() - make_interval(hours => g), now() - make_interval(hours => g) from core.sandboxes, generate_series(1, $2) g where id = $1`,
+    `insert into core.sandboxes (launched_by, workspace_id, id, kind, work_item, agent_id, task_id, state, stop_reason, spec, ended_at, created_at)
+     select launched_by, workspace_id, 'old' || g || '-' || id, kind, work_item, agent_id, task_id, 'exited', 'progress', spec, now() - make_interval(hours => g), now() - make_interval(hours => g) from core.sandboxes, generate_series(1, $2) g where id = $1`,
     [from.id, n],
   );
 }

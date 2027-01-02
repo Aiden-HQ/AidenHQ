@@ -2,7 +2,7 @@
 // notifies as Codex does. FAKE_CODEX_MODE: `steer` (a steer is read at once; the turn completes once FAKE_CODEX_STEERS were),
 // `refuse` (every steer is refused), `unread` (a steer is accepted, never read, and the turn completes), `missing` (the pinned
 // registry answers a tool the thread's catalog lacks with a failed function-call output), `missing-provider` (the provider refuses
-// it in an error notification), `reads-marker` (a tool's own output is the refusal text exactly, and the turn completes),
+// it in an error notification), `interim` (a message, then a tool call, and the turn completes with no message after it), `reads-marker` (a tool's own output is the refusal text exactly, and the turn completes),
 // `context-overflow` (the turn fails with Codex's context-window refusal), `context-overflow-info` (the structured
 // `codexErrorInfo` alone names it), `context-overflow-rpc` (turn/start rejects with maximum-context wording),
 // `context-overflow-exit` (the error notification ends the process), `context-overflow-retryable` (a retryable overflow
@@ -153,6 +153,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (mode === "missing-provider") {
         // A resumed thread's provider says the tool is not in the conversation: an error notification.
         for (let i = 0; i < 2; i++) send({ method: "error", params: { error: { message: 'Tool "core__task_get" does not exist in this conversation' } } });
+        break;
+      }
+      if (mode === "interim") {
+        send({ method: "item/completed", params: { item: { type: "agentMessage", text: "Let me check." } } });
+        send({ method: "item/started", params: { item: { id: "m1", type: "mcpToolCall", server: "aidenhq", tool: "gh_read", status: "inProgress" } } });
+        send({ method: "item/completed", params: { item: { id: "m1", type: "mcpToolCall", server: "aidenhq", tool: "gh_read", status: "completed" } } });
+        send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
         break;
       }
       if (mode === "reads-marker") {
