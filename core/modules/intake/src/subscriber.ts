@@ -990,7 +990,7 @@ type AlertResult = { state: "sent" | "quiet" } | { state: "refused"; why: string
  * built): one an hour per conversation. A later message in that hour that the agent did not mark as changing the ask is
  * quiet and sends nothing; the agent judges the thread's later messages. Each alert's key names its item, so a retry of
  * one is one notice and two alerts of one conversation are two. A send the kernel refuses comes back as its reason.
- * One somebody else is handling is news for the owner's digest, a line a conversation, and holds no later alert back.
+ * One somebody else is handling is news for the owner's digest and holds no later alert back.
  */
 export async function alert(q: Query, ctx: HostApi, a: { item: string; conv: string; ev: Ev; text: string; changed: boolean; handled: boolean }): Promise<AlertResult> {
   await q("select pg_advisory_xact_lock(hashtext($1))", [`intake.alert:${a.conv}`]);
@@ -1001,9 +1001,9 @@ export async function alert(q: Query, ctx: HostApi, a: { item: string; conv: str
     return { state: "quiet" };
   }
   // An item id carries its connection and the source's own id and can run past a notice key's 200 characters: the key is the item's hash.
-  const key = `alert:${hex32(a.item)}`;
+  const key = `alert:${createHash("sha256").update(a.item).digest("hex").slice(0, 32)}`;
   try {
-    await ctx.notify(a.ev.url && !a.text.includes(a.ev.url) ? `${a.text} ${a.ev.url}` : a.text, a.handled ? { key, kind: "info", dedupe_key: `handled:${hex32(a.conv)}` } : { key, kind: "alert", dedupe_key: key });
+    await ctx.notify(a.ev.url && !a.text.includes(a.ev.url) ? `${a.text} ${a.ev.url}` : a.text, { key, kind: a.handled ? "info" : "alert", dedupe_key: key });
   } catch (e) {
     return { state: "refused", why: e instanceof Error ? e.message : String(e) };
   }
