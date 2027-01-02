@@ -104,7 +104,7 @@ type WorkersDeps = {
 };
 
 type Worker = {
-  // The slot (`official`, or `tp:<module>`), and this process's own key: a replacement in the slot gets a new key, so
+  // The slot (`official`, `src:<module>`, or `tp:<module>`), and this process's own key: a replacement in the slot gets a new key, so
   // a call or token of the one it replaced never passes for its own.
   id: string;
   key: string;
@@ -318,7 +318,8 @@ export function startWorkers(d: WorkersDeps): Workers {
       }
     });
     server.listen(join(sockDir, "w.sock"));
-    const memoryBytes = id === "official" ? 2 * GIB : GIB;
+    // A source module's churn pass can exceed 1 GiB of address space within its documented caps.
+    const memoryBytes = id === "official" || id.startsWith("src:") ? 2 * GIB : GIB;
     const bun = { from: process.execPath, to: "/bun" };
     const libDir = { from: d.lib, to: "/lib-aidenhq" };
     const sock = { from: sockDir, to: "/s" };
