@@ -87,6 +87,8 @@ export type ApiDeps = {
   restart(service: string): Promise<void>;
   /** The owner's auto-update and timezone as last pushed (config.json), which `/status.night` judges the night by. */
   settings(): Promise<{ auto_update: boolean; timezone: string }>;
+  /** An update night this host slept through (night.ts) and what runs now; absent on a platform-managed host. */
+  night?: { missed(): boolean; had(): void; busy(): Promise<number | undefined> };
   /** The clock the night reads; the real one unless a test passes its own. */
   now?(): Date;
   /** Where the last settings push and its result outlive this process (the hosted host keeps it in its ConfigMap); absent: memory only. */
@@ -113,6 +115,9 @@ export function createApi(d: ApiDeps) {
   let lastConfig: ConfigResult | null = null;
   const clock = d.now ?? (() => new Date());
   const chain = async (s: UpdaterState | null) => chainOf((await d.chain?.read()) ?? null, s, clock());
+
+  // Work is asked for only while a missed night waits to be made up for; a kernel that can't say is never idle.
+  const missed = async () => (d.night?.missed() ? ((await d.night.busy().catch(() => undefined)) === 0 ? "idle" : "busy") : null);
 
   async function retry(s: UpdaterState | null) {
     // A dev build is not on the release line: nothing is offered or re-filed while it runs.
@@ -151,7 +156,7 @@ export function createApi(d: ApiDeps) {
       failed,
       retry: due,
       // Whether the updater files the waiting release now (the kernel reviews it first), and why not; `owner`: as Update now.
-      night: night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: available?.release ?? null, failed, retry: due, chain: await chain(s) }),
+      night: night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: available?.release ?? null, failed, retry: due, chain: await chain(s), missed: available && cfg.auto_update ? await missed() : null }),
       // How long each phase of the last run took and what a person saw of it (from state.json, so a restart mid-run loses nothing),
       // and what ended it.
       last_run: { ...lastRun(s), ...(refused ? { error: refused } : s?.phase.startsWith("failed") && s.why ? { error: s.why } : {}) },
@@ -169,7 +174,7 @@ export function createApi(d: ApiDeps) {
     const cur = await d.store.read();
     const cfg = await d.settings();
     const rec = (await d.store.retries())[release];
-    return night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: release, failed: cur?.phase.startsWith("failed") ? cur.to.release : null, retry: rec ? { release, ...rec } : null, chain: await chain(cur) });
+    return night({ auto: cfg.auto_update, timezone: cfg.timezone, now: clock(), available: release, failed: cur?.phase.startsWith("failed") ? cur.to.release : null, retry: rec ? { release, ...rec } : null, chain: await chain(cur), missed: await missed() });
   }
 
   async function update(req: Request): Promise<Response> {
@@ -216,6 +221,7 @@ export function createApi(d: ApiDeps) {
       // The chain this request opens or goes on with: Update now's, the night's (an older kernel's hop of an open chain keeps its
       // kind), or none for a Retry or a forced run. Recorded before a self-update, so the restarted updater carries it on.
       const by = body.data.force === true ? null : body.data.chain === true ? "owner" : body.data.nightly ? ((await chain(await d.store.read())) ?? "night") : null;
+      if (body.data.nightly) d.night?.had();
       await d.chain?.write(by ? { by, release: name, manifest_sha256: verified } : null);
       // A newer-format manifest is read only by its own updater: record the approved run, replace it once every request-level check
       // passed, then restart. The new updater carries the record on; a replacement that fails leaves nothing to resume.

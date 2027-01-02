@@ -50,7 +50,9 @@ before reopening when a migration is missing. Signed manifests are a follow-up.
 The updater checks hourly, and as soon as an update settles (the kernel it started checks first); the kernel files the update at
 night or on Update now. The updater judges the night (`/status.night`, `night` in `core/src/updater/decide.ts`): 02:00 to 05:00 in
 the timezone last pushed, with `auto_update` on, and a release that failed here before anything was switched only once its
-retry is due and under the cap. A host several releases behind reaches the newest in one night or one Update now: each release
+retry is due and under the cap. A host that was asleep or off for a whole window (`night.json`, `core/src/updater/night.ts`: the
+updater was not awake for 90 minutes of it in a row) takes the waiting release at the first hourly check that finds nothing
+running (the idle reboot's test), once per missed night, under the same rules. A host several releases behind reaches the newest in one night or one Update now: each release
 is its own update (its own review of its manifest digest, pre-upgrade dump and rollback). The night's filing or Update now opens
 a chain (`chain.json`; a Retry names one release and opens none), and while its last hop settled good within two hours, the next
 waiting release continues it whatever the hour (`chainOf`; the files survive the restarts each hop causes, an updater

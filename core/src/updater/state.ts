@@ -115,6 +115,15 @@ export function chainStore(dir: string, fs: Fs = nodeFs): ChainStore {
   };
 }
 
+/** `night.json` beside state.json: when this host was last awake for an update night (night.ts). */
+export function nightStore(dir: string, fs: Fs = nodeFs): { read(): string | null; write(at: string): void } {
+  const path = join(dir, "night.json");
+  return {
+    read: () => readParsed(fs, z.iso.datetime(), path),
+    write: (at) => writeAtomic(fs, path, `${JSON.stringify(at)}\n`),
+  };
+}
+
 export interface StateStore {
   read(): Promise<UpdaterState | null>;
   write(s: UpdaterState): Promise<void>;

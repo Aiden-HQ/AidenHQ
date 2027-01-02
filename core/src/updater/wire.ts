@@ -29,7 +29,8 @@ import { diskUsage, reclaim } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, resume, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup, type Roots } from "./setup.ts";
-import { Busy, STATE_DIR, chainStore, cutoverStore, fileStore, type StateStore } from "./state.ts";
+import { nightWatch } from "./night.ts";
+import { Busy, STATE_DIR, chainStore, cutoverStore, fileStore, nightStore, type StateStore } from "./state.ts";
 import { productTelemetry } from "./telemetry.ts";
 import { syncLauncherRules } from "./launcher-firewall.ts";
 import { hostReadings } from "./telemetry-host.ts";
@@ -301,12 +302,15 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
 
   let available: Available | null = null;
   let listing: Promise<string[]> | undefined;
+  const night = nightWatch({ last: nightStore(dir), now, zone: () => cfg.read().timezone });
   const apiDeps: ApiDeps = {
     store,
     verify: async (release, review) => (release ? verified(release, true, undefined, review?.manifest_sha256) : newest()),
     selfUpdate,
     pendingSelfUpdate: pending,
     chain: chainStore(dir),
+    night: { missed: night.missed, had: night.had, busy: () => working() },
+    now: () => new Date(now()),
     lock: () =>
       new Promise((resolveLock) => {
         let free!: () => void;
@@ -376,6 +380,20 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     const r = await kernelCall("/v1/busy", "GET", timeoutMs).catch(() => undefined);
     return r?.status === 200 ? z.object({ busy: z.number() }).parse(await r.json()).busy : undefined;
   };
+  // The kernel's running work, and the self-hosted CI runners holding a job (the launcher's own test: only a job starts Runner.Worker;
+  // a runner Docker cannot read counts as busy). The kernel unreadable is unknown, never idle.
+  const working = async (): Promise<number | undefined> => {
+    const work = await kernelBusy();
+    if (work === undefined) return undefined;
+    const ps = await exec(["docker", "ps", "--filter", "label=aidenhq.kind=runner", "--format", "{{.ID}}"], { timeoutMs: 15_000 });
+    if (ps.code !== 0) return undefined;
+    let jobs = 0;
+    for (const id of ps.out.split("\n").filter(Boolean)) {
+      const top = await exec(["docker", "top", id], { timeoutMs: 15_000 });
+      if (top.code !== 0 || /Runner\.Worker/.test(top.out)) jobs++;
+    }
+    return work + jobs;
+  };
   const bootId = (): string => {
     if (o.bootId) return o.bootId();
     try {
@@ -442,20 +460,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       if (since === null) return flag;
       return Math.min(flag, since);
     },
-    // The kernel's running work, and the self-hosted CI runners holding a job (the launcher's own test: only a job starts Runner.Worker;
-    // a runner Docker cannot read counts as busy). The kernel unreadable is unknown, never idle.
-    busy: async () => {
-      const work = await kernelBusy();
-      if (work === undefined) return undefined;
-      const ps = await exec(["docker", "ps", "--filter", "label=aidenhq.kind=runner", "--format", "{{.ID}}"], { timeoutMs: 15_000 });
-      if (ps.code !== 0) return undefined;
-      let jobs = 0;
-      for (const id of ps.out.split("\n").filter(Boolean)) {
-        const top = await exec(["docker", "top", id], { timeoutMs: 15_000 });
-        if (top.code !== 0 || /Runner\.Worker/.test(top.out)) jobs++;
-      }
-      return work + jobs;
-    },
+    busy: () => working(),
     packages: async () => {
       for (const unit of ["apt-daily.service", "apt-daily-upgrade.service", "aidenhq-kernel-updates.service"]) {
         const r = await exec(["systemctl", "is-active", unit], { timeoutMs: 15_000 });
@@ -714,7 +719,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     if (e instanceof Busy) return null;
     throw e;
   });
-  return { telemetry, grafanaToken, phases: () => checkPhases(store, now()), exec, now, sleep, fetch: doFetch, statfs, stream, source, paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, macVm, newest, verified, forwardVerified, running, verifyExposure, compose, secrets, resumePending: () => resumePending({ store, pending, verify: (release, sha256) => verified(release, true, undefined, sha256), upgrade: apiDeps.upgrade, selfUpdate }) };
+  return { telemetry, grafanaToken, phases: () => checkPhases(store, now()), exec, now, sleep, fetch: doFetch, statfs, stream, source, paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, night, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, macVm, newest, verified, forwardVerified, running, verifyExposure, compose, secrets, resumePending: () => resumePending({ store, pending, verify: (release, sha256) => verified(release, true, undefined, sha256), upgrade: apiDeps.upgrade, selfUpdate }) };
 }
 
 export { chooseDefault };
