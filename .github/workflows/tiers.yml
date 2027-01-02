@@ -1,4 +1,4 @@
-# The release tiers at one product commit: the sandbox launcher's tests on real Docker (three legs), the browser and Meet
+# The release tiers at one product commit: the sandbox launcher's tests on real Docker (four legs), the browser and Meet
 # services' images and the release image's worker boundary. Two callers, one definition:
 #   - ci.yml (`tiers`), with `sandbox`, `browser` and `image` as its `images` job decided them (areas.json `tiers`, select.ts tier).
 #   - aidenhq-distro's release-core, on the kernel sha a cut releases, before anything is published (`uses:
@@ -54,10 +54,10 @@ env:
 
 jobs:
   # The sandbox launcher's tests on real Docker (runc) and the host firewall (core/launcher/computer-net.sh, applied with sudo).
-  # Three legs, each one share of core/test/sandbox by its measured time (test/sandbox/timings.json), one file at a time (they share the host's Docker and
+  # Four legs, each one share of core/test/sandbox by its measured time (test/sandbox/timings.json), one file at a time (they share the host's Docker and
   # firewall). The network test fails, never skips, on Linux without nft or sudo.
   core-sandbox:
-    name: core-sandbox (${{ matrix.leg }}/3)
+    name: core-sandbox (${{ matrix.leg }}/4)
     if: inputs.sandbox
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -66,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3]
+        leg: [1, 2, 3, 4]
     steps:
       # One immutable commit for every job: a branch or tag could move between them.
       - env:
@@ -108,7 +108,7 @@ jobs:
           # Dealt by the measured times in test/sandbox/timings.json; each leg prints its own new numbers to refresh that file.
           # An older sha (the release cut's and weekly rebuild's) has no timings file: bun deals by file count.
           if [ -f test/sandbox/timings.json ]; then cp test/sandbox/timings.json "$RUNNER_TEMP/timings.json"; fi
-          bun test --timeout 180000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/3" ./test/sandbox/
+          bun test --timeout 180000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/4" ./test/sandbox/
           echo "Measured:" && jq -c .files "$RUNNER_TEMP/timings.json"
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -117,7 +117,8 @@ jobs:
           key: ${{ steps.bun.outputs.key }}
 
   # The browser module's bridge and the calls module's Meet service in their real image (core/test/browser), in one job so the
-  # image both run is built once. A sha from before that folder has these tests in core/test/sandbox, which the sandbox tier runs.
+  # image both run is built once. A sha from before that folder has these tests in core/test/sandbox: the sandbox tier runs them
+  # there, and a call without that tier runs them here.
   core-browser:
     if: inputs.browser
     runs-on: ubuntu-latest
@@ -139,11 +140,17 @@ jobs:
       - uses: ./.github/actions/bun
         with:
           cache: core-sandbox
-      - run: |
+      - env:
+          SANDBOX: ${{ inputs.sandbox }}
+        run: |
           cd core
-          if [ ! -d test/browser ]; then echo "No core/test/browser at this sha."; exit 0; fi
+          tests=(./test/browser/)
+          if [ ! -d test/browser ]; then
+            if [ "$SANDBOX" = true ]; then echo "No core/test/browser at this sha: the sandbox tier runs these tests."; exit 0; fi
+            tests=(./test/sandbox/browser.test.ts ./test/sandbox/calls-meet.test.ts)
+          fi
           bun install --frozen-lockfile --ignore-scripts --silent
-          bun test --timeout 180000 ./test/browser/
+          bun test --timeout 180000 "${tests[@]}"
 
   # The release image's worker boundary (core/test/image): builds core/Dockerfile, loads the kernel's AppArmor and seccomp profiles and
   # runs the compose topology on real Docker, as root like the updater (it writes /etc/apparmor.d). It fails, never skips, without
