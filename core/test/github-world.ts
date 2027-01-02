@@ -5,7 +5,7 @@ import { netPolicy, type AppMint } from "../src/modhost/index.ts";
 import { localCodeHost } from "../src/sandbox/index.ts";
 import type { ToolResult } from "../src/writes/index.ts";
 import { fakeHttp } from "./fakes/http-vendor.ts";
-import type { WorldOpts } from "./fixture.ts";
+import { writing, type WorldOpts } from "./fixture.ts";
 import { hostWorld } from "./modhost-world.ts";
 import { sharedWorld } from "./shared-world.ts";
 import { until } from "./until.ts";
@@ -113,7 +113,7 @@ export async function githubWorld(o: { moduleTicks?: boolean; upgradeReview?: Wo
   await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, $2, connection, tool from core.tools where workspace_id = $1 and connection like 'github%'", [h.ws, agent]);
   const call = async (tool: string, args: unknown, connection = CONN): Promise<ToolResult> => {
     let result: ToolResult | undefined;
-    h.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection, tool, args })), {}));
+    h.bodies.set(agent, writing(async (a) => ((result = await a.tool(tool, { connection, tool, args })), {})));
     await h.task(agent);
     return until(`${tool} to answer`, async () => result, 20_000);
   };
