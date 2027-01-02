@@ -71,6 +71,7 @@ const PromptRow = z.object({ module: z.string(), id: z.string(), text: z.string(
 const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), chat: z.boolean(), chat_agent: z.string().nullable(), conversation: z.string().nullable(), aside_of: z.string().nullable(), proof: z.boolean(), read_only: z.boolean() });
 const ItemRow = z.object({ authority: z.enum(["owner", "external"]), work_item: z.string(), from_rev: z.coerce.bigint(), to_rev: z.coerce.bigint() });
 const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]), from_task: z.string().nullable(), operator: z.boolean() });
+const AttachmentRow = z.object({ id: z.string(), name: z.string(), mime: z.string(), size: z.coerce.number() });
 const Named = z.object({ id: z.string(), name: z.string() });
 const UserRow = Named.extend({ role: z.enum(["owner", "member"]) });
 const Persisted = z.object({ instructions: z.string(), tools: z.array(ToolView), at: z.date(), prefix_rev: z.string() });
@@ -318,6 +319,9 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   });
 
   const about = t.aside_of ? await asideText(tx, ref.ws, t.aside_of) : undefined;
+  const attachments = (
+    await tx.query("select id, name, mime, octet_length(bytes) as size from core.attachments where workspace_id = $1 and task_id = $2 and at <= $3 order by id", [ref.ws, ref.task, at])
+  ).rows.map((r) => AttachmentRow.parse(r));
   // Other chats' titles are the owner's alone. They are listed only in the agent's own chat with no source conversation
   // (others can read the reply in one), on a run whose every input has the owner's authority. A bound run never gets here.
   const ownerChat = t.chat_agent === ref.agent && t.conversation === null && item.authority === "owner";
@@ -347,7 +351,13 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       now: at,
       memory: await memoryView(tx, ref.ws, ref.agent, at),
       decisions: ownerDecisionsBlock(profile),
-      task: { title: t.title, body: t.body, ...(t.ptitle !== null ? { parent: { title: t.ptitle, body: t.pbody ?? "" } } : {}), ...(about ? { about } : {}) },
+      task: {
+        title: t.title,
+        body: t.body,
+        ...(attachments.length ? { attachments } : {}),
+        ...(t.ptitle !== null ? { parent: { title: t.ptitle, body: t.pbody ?? "" } } : {}),
+        ...(about ? { about } : {}),
+      },
       sources: await sourcesOf(tools, d.guides()),
       down: await downOf(tx, ref.ws, tools),
       recent,

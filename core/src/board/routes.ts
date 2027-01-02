@@ -316,7 +316,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       if (!t) return notFound("task");
       const bytes = Buffer.from(ctx.input.data, "base64");
       if (!bytes.length || bytes.length > 25 * 1024 * 1024) return refuse("bad_file", "a file is 1 byte to 25 MB");
-      return { id: await attach(w(tx, ctx.ws), t.id, { name: ctx.input.name, mime: ctx.input.mime, bytes, by: o.by }) };
+      const run = w(tx, ctx.ws);
+      return { id: await attach(run, t.id, { name: ctx.input.name, mime: ctx.input.mime, bytes, by: o.by, at: run.now() }) };
     })),
     rawRoute({
       method: "GET",
@@ -432,7 +433,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     asOwner(ctx, async (tx, o) => {
       const agent = await teammate(tx, ctx.ws, ctx.input.agent);
       if (!agent) return refuse("unknown_agent", "no such agent");
-      const said = await startChat(w(tx, ctx.ws), agent, o.by, ctx.input.text, ctx.input.request);
+      const files = (ctx.input.files ?? []).map((f) => ({ name: f.name, mime: f.mime, bytes: Buffer.from(f.data, "base64") }));
+      if (files.some((f) => !f.bytes.length || f.bytes.length > 25 * 1024 * 1024)) return refuse("bad_file", "a file is 1 byte to 25 MB");
+      if (files.reduce((n, f) => n + f.bytes.length, 0) > 25 * 1024 * 1024) return refuse("bad_file", "the files on one message are 25 MB in all");
+      const said = await startChat(w(tx, ctx.ws), agent, o.by, ctx.input.text, ctx.input.request, files);
       if ("code" in said) return said;
       return { identifier: await identifierOf(tx, ctx.ws, said.task), ...said };
     })),

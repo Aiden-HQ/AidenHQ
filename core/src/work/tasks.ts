@@ -90,11 +90,12 @@ export async function emit(w: Pick<W, "tx" | "ws">, kind: string, o: { actor?: A
 }
 
 // Files attached to a task once per effect key (`attach` for each): a replay returns the ids the first call stored.
-export async function attachOnce(w: Pick<W, "tx" | "ws">, task: TaskId, files: { name: string; mime: string; bytes: Uint8Array }[], o: { key: string; item: string; by: Actor }): Promise<string[]> {
+export async function attachOnce(w: Pick<W, "tx" | "ws" | "now">, task: TaskId, files: { name: string; mime: string; bytes: Uint8Array }[], o: { key: string; item: string; by: Actor }): Promise<string[]> {
   const claim = await claimEffect(w, o.key, o.item, "attach");
   if (!claim.fresh) return z.array(z.string()).parse(claim.result);
   const ids: string[] = [];
-  for (const f of files) ids.push(await attach(w, task, { name: f.name, mime: f.mime, bytes: Buffer.from(f.bytes), by: o.by }));
+  const at = w.now();
+  for (const f of files) ids.push(await attach(w, task, { name: f.name, mime: f.mime, bytes: Buffer.from(f.bytes), by: o.by, at }));
   await recordEffect(w, o.key, task, ids);
   return ids;
 }
@@ -1487,11 +1488,12 @@ export async function createAgent(w: Pick<W, "tx" | "ws">, b: { key: string; nam
   return AgentId.parse(rows[0]?.id);
 }
 
-// A file on a task, kept in Postgres (at most 25 MB, the column's check).
-export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: string; mime: string; bytes: Buffer; by: Actor }): Promise<string> {
+// A file on a task, kept in Postgres (at most 25 MB, the column's check). `at` is when it arrived, for a work item's
+// snapshot of the files it could know.
+export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: string; mime: string; bytes: Buffer; by: Actor; at?: Date }): Promise<string> {
   const { rows } = await w.tx.query(
-    "insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256, attempt_id) values ($1, $2, $3, $4, $5, $6, $7) returning id",
-    [w.ws, task, b.name, b.mime, b.bytes, createHash("sha256").update(b.bytes).digest("hex"), b.by.kind === "agent" ? b.by.attempt : null],
+    "insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256, attempt_id, at) values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::timestamptz, now())) returning id",
+    [w.ws, task, b.name, b.mime, b.bytes, createHash("sha256").update(b.bytes).digest("hex"), b.by.kind === "agent" ? b.by.attempt : null, b.at ?? null],
   );
   const id = z.string().parse(rows[0]?.id);
   await emit(w, "attachment.added", { actor: b.by, task, body: { attachment: id }, sourceId: `attachment:${id}` });

@@ -134,6 +134,40 @@ test("starting a chat is once per request, and an open chat is no idle work", as
   expect(agents.attention.idle).toEqual([]);
 });
 
+test("a first chat message's files are stored with the chat, and a resent request never duplicates them", async () => {
+  const x = (w = await boardWorld());
+  await x.agent("helper");
+  await x.agent("other");
+  const request = crypto.randomUUID();
+  const input = { agent: "helper", text: "what is in this image?", request, files: [{ name: "shot.png", mime: "image/png", data: Buffer.from("png").toString("base64") }] };
+  const first = await x.call("POST", "/api/chats", { input });
+  expect(first.status).toBe(200);
+  const made = Made.parse(first.body);
+  expect(await x.q("select task_id, name, mime, octet_length(bytes) as size from core.attachments where task_id = $1", [made.task])).toEqual([
+    { task_id: made.task, name: "shot.png", mime: "image/png", size: 3 },
+  ]);
+  const again = await x.call("POST", "/api/chats", { input });
+  expect(again.body).toEqual(first.body);
+  expect((await x.q("select count(*)::int as n from core.tasks where chat_agent is not null"))[0]?.n).toBe(1);
+  expect((await x.q("select count(*)::int as n from core.comments where body = 'what is in this image?'"))[0]?.n).toBe(1);
+  expect((await x.q("select count(*)::int as n from core.attachments where task_id = $1", [made.task]))[0]?.n).toBe(1);
+  // The same request id with different files is a conflict, never a silent reuse of the earlier result.
+  const changed = await x.call("POST", "/api/chats", {
+    input: { ...input, files: [{ name: "other.png", mime: "image/png", data: Buffer.from("other").toString("base64") }] },
+  });
+  expect(changed.status).toBe(409);
+  expect(changed.body).toMatchObject({ code: "duplicate" });
+  expect(await x.q("select name from core.attachments where task_id = $1", [made.task])).toEqual([{ name: "shot.png" }]);
+  // Another teammate under the same request id is also a different payload.
+  const other = await x.call("POST", "/api/chats", { input: { ...input, agent: "other" } });
+  expect(other.status).toBe(409);
+  expect((await x.q("select count(*)::int as n from core.tasks where chat_agent is not null"))[0]?.n).toBe(1);
+  // An empty file is refused before a chat is made.
+  const bad = await x.call("POST", "/api/chats", { input: { agent: "helper", text: "no file", files: [{ name: "empty.txt", mime: "text/plain", data: "" }] } });
+  expect(bad.body).toMatchObject({ code: "bad_file" });
+  expect((await x.q("select count(*)::int as n from core.tasks where chat_agent is not null"))[0]?.n).toBe(1);
+});
+
 test("a message sent twice with one request id is posted once", async () => {
   const x = (w = await boardWorld());
   await x.agent("helper");
@@ -144,6 +178,22 @@ test("a message sent twice with one request id is posted once", async () => {
   const [first, again] = [await say(), await say()];
   expect(again.body).toEqual(first.body);
   expect((await x.q("select count(*)::int as n from core.comments where task_id = $1 and body = 'ping'", [chat]))[0]?.n).toBe(1);
+});
+
+test("a chat request recorded before payload fingerprints still replays", async () => {
+  const x = (w = await boardWorld());
+  await x.agent("helper");
+  const request = crypto.randomUUID();
+  const input = { agent: "helper", text: "From before the upgrade", request };
+  const first = await x.call("POST", "/api/chats", { input });
+  expect(first.status).toBe(200);
+  await x.q("update core.effects set work_item = $2 where workspace_id = $1 and effect_key = $2", [x.ws, `chat.start:${request}`]);
+  const again = await x.call("POST", "/api/chats", { input });
+  expect(again.body).toEqual(first.body);
+  expect((await x.q("select count(*)::int as n from core.tasks where chat_agent is not null"))[0]?.n).toBe(1);
+  // The replayed request adopts the payload fingerprint, so a later change under the same id is refused.
+  const changed = await x.call("POST", "/api/chats", { input: { ...input, text: "Different words" } });
+  expect(changed.status).toBe(409);
 });
 
 test("a side chat on a task is linked to it and visible from it", async () => {

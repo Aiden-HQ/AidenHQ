@@ -55,8 +55,7 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, accepted, c
   useEffect(() => {
     saveDraftFiles(draftKey, files);
   }, [draftKey, files]);
-  // The kernel has the words: an accepted first message clears them from the live box too, leaving the file that failed
-  // after them (and its error) to retry, where clearing storage alone left them to be saved again by an edit.
+  // The kernel has the words: clear them from the live box too, so a box that stays mounted does not keep them.
   useEffect(() => {
     if (!accepted?.n) return;
     setText((t) => (t === accepted.text ? "" : t));

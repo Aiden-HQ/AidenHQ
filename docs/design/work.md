@@ -124,6 +124,12 @@ connection's vendor, so a module names only reads whose vendor may see the asker
   `src/work/chats.ts`).
 - A run in the agent's own chat also reads the titles of its five other most recent chats (`src/loop/context.ts`). Only
   when the chat has no source conversation (others read the reply there) and every input has the owner's authority.
+- Every run's task context names the task's attachments that existed at the item's context time (id, name, MIME type and
+  size; the first 20, pointing to `task_files` for the rest) inside its fenced TASK block, so the agent knows to read them
+  with `task_file_read`; file names and types are untrusted data (`loadContext`, `contextBlocks`).
+- A first chat message's files travel in `POST /api/chats` (`files`, 1 byte to 25 MB in all): `startChat` stores them on
+  the chat before applying the first comment, so they exist before the run starts; one `request` id returns the same
+  chat, comment and files. Later messages attach their files first, then comment.
 
 ## Dispatch rules
 

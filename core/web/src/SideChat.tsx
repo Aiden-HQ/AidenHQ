@@ -34,7 +34,7 @@ export function SideChat({ issue, onChanged }: Props) {
     if (files.length) throw new Error("Ask first; files can go with the next message.");
     if (inflight.current) throw new Error("Wait for the question already on its way.");
     inflight.current = true;
-    const p: Pending = { id: Date.now() + Math.random(), text, files, attached: 0, state: "sending" };
+    const p: Pending = { id: Date.now() + Math.random(), text, files, state: "sending" };
     setPending(p);
     setNotice("");
     try {

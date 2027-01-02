@@ -44,8 +44,18 @@ export function sendRequests() {
 export const chatApi = {
   /** A page of an agent's chats, newest first (`more`: older ones follow from `offset`). */
   chats: (agent: string, offset = 0, limit?: number) => api("GET /api/agents/:key/chats", { params: { key: agent }, ...(offset || limit ? { input: { ...(offset ? { offset } : {}), ...(limit ? { limit } : {}) } } : {}) }),
-  /** The first message of a new chat with the agent (made beside its others). `request` is made once per send and resent on a retry: a repeat returns the chat already made. */
-  start: (agent: string, text: string, request?: string) => api("POST /api/chats", { input: { agent, text, ...(request ? { request } : {}) } }),
+  /** The first message of a new chat with the agent (made beside its others). `request` is made once per send and resent on a retry: a repeat returns the chat, message and files already made. */
+  start: async (agent: string, text: string, request?: string, files: File[] = []) =>
+    api("POST /api/chats", {
+      input: {
+        agent,
+        text,
+        ...(request ? { request } : {}),
+        ...(files.length
+          ? { files: await Promise.all(files.map(async (f) => ({ name: f.name, mime: f.type || "application/octet-stream", data: await base64(f) }))) }
+          : {}),
+      },
+    }),
   /** A question about a task, in its side chat with `agent` (made by the first one): nothing is posted on the task and its agent is not woken. */
   ask: (task: string, text: string, agent: string) => api("POST /api/tasks/:id/aside", { params: { id: task }, input: { text, agent } }),
   /** "Not right": the owner's correction, tied to the agent reply it names. It wakes the agent. */

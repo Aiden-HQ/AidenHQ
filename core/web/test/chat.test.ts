@@ -596,19 +596,17 @@ describe("a chat that doesn't exist yet", () => {
     expect(el.querySelector("#ask-aiden .msg.owner")?.textContent).toContain("hello");
   });
 
-  it("keeps the files that already landed when a later one fails, and Retry uploads only the rest", async () => {
+  it("sends a first message's files with the chat POST, and Retry resends the same request and files", async () => {
     const state = { made: false, thread: thread({ comments: [comment("c1", "me", "see the logs")] }) };
-    const uploads: string[] = [];
+    let calls = 0;
     stubGlobal("EventSource", FakeSource);
-    const { el, sent } = await mountApp("#/tasks", (path, method, body) => {
+    const { el, sent } = await mountApp("#/tasks", (path, method) => {
       if (path === "/api/agents") return answer(freshAgents);
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? [chatRow("t-chat", "hello")] : []));
-      if (path === "/api/chats" && method === "POST") return (state.made = true, answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" }));
-      if (path === "/api/tasks/t-chat/attachments" && method === "POST") {
-        const name = (body as { name: string }).name;
-        uploads.push(name);
-        if (name === "screenshot.png" && uploads.filter((n) => n === name).length === 1) return answer({ code: "upload_failed", why: "upload refused" }, 422);
-        return answer({ id: `f-${name}` });
+      if (path === "/api/chats" && method === "POST") {
+        if (++calls === 1) return answer({ code: "bad_file", why: "the file is too big" }, 422);
+        state.made = true;
+        return answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" });
       }
       if (path === "/api/tasks/t-chat") return answer(state.thread);
       return undefined;
@@ -622,29 +620,44 @@ describe("a chat that doesn't exist yet", () => {
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     const failed = el.querySelector("#ask-aiden .msg.owner.pending.failed")!;
-    // The words are in the chat; only the file that failed is reported.
-    expect(failed.textContent).toContain("Attachment not sent");
+    expect(failed.textContent).toContain("Not sent: the file is too big");
+    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("build.log");
+    const first = sent.find((s) => s.path === "/api/chats" && s.method === "POST")!.body as { agent: string; text: string; request: string; files: unknown };
+    expect(first).toEqual({
+      agent: "chief-of-staff",
+      text: "see the logs",
+      request: expect.stringMatching(UUID),
+      files: [
+        { name: "build.log", mime: "text/plain", data: btoa("log") },
+        { name: "screenshot.png", mime: "image/png", data: btoa("shot") },
+      ],
+    });
+    expect(sent.some((s) => s.method === "POST" && s.path.includes("/attachments"))).toBe(false);
     await act(async () => [...failed.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Retry")!.click());
     await settle();
-    expect(uploads.filter((n) => n === "build.log")).toHaveLength(1);
-    expect(uploads.filter((n) => n === "screenshot.png")).toHaveLength(2);
-    const posts = sent.filter((s) => s.path === "/api/chats" && s.method === "POST").map((s) => s.body as { request: string });
-    // The words are in the chat already: Retry only sends the file the kernel hasn't taken.
-    expect(posts).toHaveLength(1);
-    expect(posts[0]!.request).toMatch(UUID);
+    const posts = sent.filter((s) => s.path === "/api/chats" && s.method === "POST").map((s) => s.body);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual(posts[0]);
     expect(el.querySelector("#ask-aiden .msg.owner.pending")).toBeNull();
     expect(el.querySelector("#ask-aiden .msg.owner")?.textContent).toContain("see the logs");
+    // The sent files do not linger in the new-chat draft.
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>("#ask-aiden button")].find((b) => b.textContent === "New chat")!.click());
+    await settle();
+    expect(el.querySelector("#ask-aiden .attach-chip")).toBeNull();
   });
 
-  it("says a retried upload could not be confirmed instead of offering another Retry", async () => {
+  it("keeps Retry after a network failure, since the same request id cannot duplicate the chat or files", async () => {
     const state = { made: false, thread: thread({ comments: [comment("c1", "me", "see the log")] }) };
-    let uploads = 0;
+    let calls = 0;
     stubGlobal("EventSource", FakeSource);
-    const { el } = await mountApp("#/tasks", (path, method) => {
+    const { el, sent } = await mountApp("#/tasks", (path, method) => {
       if (path === "/api/agents") return answer(freshAgents);
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? [chatRow("t-chat", "hello")] : []));
-      if (path === "/api/chats" && method === "POST") return (state.made = true, answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" }));
-      if (path === "/api/tasks/t-chat/attachments" && method === "POST") return ++uploads === 1 ? answer({ code: "upload_failed", why: "upload refused" }, 422) : Promise.reject(new TypeError("Failed to fetch"));
+      if (path === "/api/chats" && method === "POST") {
+        if (++calls === 1) return Promise.reject(new TypeError("Failed to fetch"));
+        state.made = true;
+        return answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" });
+      }
       if (path === "/api/tasks/t-chat") return answer(state.thread);
       return undefined;
     });
@@ -659,17 +672,54 @@ describe("a chat that doesn't exist yet", () => {
     const failed = el.querySelector("#ask-aiden .msg.owner.pending.failed")!;
     await act(async () => [...failed.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Retry")!.click());
     await settle();
+    const posts = sent.filter((s) => s.path === "/api/chats" && s.method === "POST").map((s) => s.body as { request: string; files: unknown });
+    expect(posts).toHaveLength(2);
+    expect(posts[1]!.request).toBe(posts[0]!.request);
+    expect(posts[1]!.files).toEqual(posts[0]!.files);
     expect(el.querySelector("#ask-aiden .msg.owner.pending")).toBeNull();
-    expect(el.querySelector("#ask-aiden")?.textContent).toContain("Couldn't confirm a file reached Aiden");
-    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("build.log");
+    expect(el.querySelector("#ask-aiden .msg.owner")?.textContent).toContain("see the log");
   });
 
-  /** Routes for a chat that does not exist yet: the first post makes it, `attachments` answers the file upload. */
-  const firstChat = (state: { made: boolean; thread: unknown }, attachments: () => unknown) => (path: string, method: string) => {
+  it("gives an edited first message a new request id", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "see it")] }) };
+    let calls = 0;
+    stubGlobal("EventSource", FakeSource);
+    const { el, sent } = await mountApp("#/tasks", (path, method) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? [chatRow("t-chat", "hello")] : []));
+      if (path === "/api/chats" && method === "POST") {
+        if (++calls === 1) return answer({ code: "bad_file", why: "upload refused" }, 422);
+        state.made = true;
+        return answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" });
+      }
+      if (path === "/api/tasks/t-chat") return answer(state.thread);
+      return undefined;
+    });
+    await key("j", { metaKey: true });
+    await settle();
+    const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain", lastModified: 1 })], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see it");
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    // Replace it with a file of the same name, type, size and modification time but different bytes.
+    await act(async () => el.querySelector<HTMLButtonElement>('#ask-aiden button[aria-label="Remove build.log"]')!.click());
+    Object.defineProperty(input, "files", { value: [new File(["LOG"], "build.log", { type: "text/plain", lastModified: 1 })], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await enter(el.querySelector("#ask-aiden textarea")!);
+    await settle();
+    const posts = sent.filter((s) => s.path === "/api/chats" && s.method === "POST").map((s) => s.body as { request: string; files: { name: string }[] });
+    expect(posts).toHaveLength(2);
+    expect(posts[1]!.request).not.toBe(posts[0]!.request);
+    expect(posts[1]!.files.map((f) => f.name)).toEqual(["build.log"]);
+  });
+
+  /** Routes for a chat that does not exist yet: the first post makes it. */
+  const firstChat = (state: { made: boolean; thread: unknown }, start?: () => unknown) => (path: string, method: string) => {
     if (path === "/api/agents") return answer(freshAgents);
     if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? [chatRow("t-chat", "hello")] : []));
-    if (path === "/api/chats" && method === "POST") return (state.made = true, answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" }));
-    if (path === "/api/tasks/t-chat/attachments" && method === "POST") return attachments();
+    if (path === "/api/chats" && method === "POST") return start ? start() : (state.made = true, answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" }));
     if (path === "/api/tasks/t-chat") return answer(state.thread);
     return undefined;
   };
@@ -682,52 +732,23 @@ describe("a chat that doesn't exist yet", () => {
     await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
   };
 
-  it("starts the chat with a file alone: fixed words open it, then the file attaches", async () => {
+  it("starts the chat with a file alone: fixed words and the file go in the first chat POST", async () => {
     const state = { made: false, thread: thread({ comments: [comment("c1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
     stubGlobal("EventSource", FakeSource);
-    const { el, sent } = await mountApp("#/tasks", firstChat(state, () => answer({ id: "f1" })));
+    const { el, sent } = await mountApp("#/tasks", firstChat(state));
     await pickScreenshot(el);
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     const posts = sent.filter((s) => s.method === "POST").map((s) => s.path);
-    const chat = posts.indexOf("/api/chats");
-    const attachment = posts.indexOf("/api/tasks/t-chat/attachments");
-    expect(chat).toBeGreaterThanOrEqual(0);
-    expect(attachment).toBeGreaterThan(chat);
-    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "Attached a file", request: expect.stringMatching(UUID) });
-    expect(sent.find((s) => s.path === "/api/tasks/t-chat/attachments")?.body).toMatchObject({ name: "screenshot.png", mime: "image/png", data: btoa("shot") });
+    expect(posts).toEqual(["/api/chats"]);
+    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({
+      agent: "chief-of-staff",
+      text: "Attached a file",
+      request: expect.stringMatching(UUID),
+      files: [{ name: "screenshot.png", mime: "image/png", data: btoa("shot") }],
+    });
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("Attached a file");
     expect(el.querySelector("#ask-aiden")?.textContent).not.toContain("screenshot.png");
-  });
-
-  it("keeps the first-message composer, its file and the error when the chat appears mid-upload", async () => {
-    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "see the log")] }) };
-    let release!: () => void;
-    const upload = new Promise<void>((r) => (release = r));
-    stubGlobal("EventSource", FakeSource);
-    const { el } = await mountApp("#/tasks", firstChat(state, () => upload.then(() => answer({ code: "upload_failed", why: "upload refused" }, 422))));
-    await pickScreenshot(el);
-    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the log");
-    await enter(el.querySelector("#ask-aiden textarea")!);
-    FakeSource.all.find((s) => s.url === "/api/events")!.emit("chat", { task: "t-chat" });
-    await settle(14);
-    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
-    release();
-    await settle();
-    // The words are in the chat already, so they are not still an unsent first-message draft.
-    expect(localStorage.getItem("draft:new:chief-of-staff")).toBeNull();
-    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("");
-    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
-    expect(el.querySelector("#ask-aiden")?.textContent).toContain("Couldn't send: upload refused");
-    expect(el.querySelector("#ask-aiden .conv-empty")?.textContent).toContain("I'm Aiden");
-    // The words made the chat even though the file did not attach: the owner can step into it instead of being held here.
-    const into = [...el.querySelectorAll<HTMLButtonElement>("#ask-aiden button")].find((b) => b.textContent === "Open the chat")!;
-    expect(into).not.toBeNull();
-    await act(async () => into.click());
-    await settle();
-    expect(el.querySelector("#ask-aiden")?.textContent).toContain("see the log");
-    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("");
-    expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
   });
 
   it("leaves another tab's unsent words where they are when its own send lands", async () => {
@@ -783,14 +804,13 @@ describe("a new chat from a teammate's page", () => {
     expect(localStorage.getItem("draft:new:chief-of-staff")).toBeNull();
   });
 
-  it("starts it with a file alone: fixed words open it, then the file attaches and the chat opens", async () => {
+  it("starts it with a file alone: fixed words and the file make the chat and it opens", async () => {
     const state = { thread: thread({ comments: [comment("n1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
     const { el, sent } = await mountApp("#/agents/t/chief-of-staff", (path, method) => {
       if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
       if (path === "/api/agents") return answer(agents);
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats());
       if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
-      if (path === "/api/tasks/t-new/attachments" && method === "POST") return answer({ id: "f1" });
       if (path === "/api/tasks/t-new") return answer(state.thread);
       return undefined;
     });
@@ -802,12 +822,13 @@ describe("a new chat from a teammate's page", () => {
     await enter(el.querySelector(".mate-chat textarea")!);
     await settle();
     const posts = sent.filter((s) => s.method === "POST").map((s) => s.path);
-    const chat = posts.indexOf("/api/chats");
-    const attachment = posts.indexOf("/api/tasks/t-new/attachments");
-    expect(chat).toBeGreaterThanOrEqual(0);
-    expect(attachment).toBeGreaterThan(chat);
-    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "Attached a file", request: expect.stringMatching(UUID) });
-    expect(sent.find((s) => s.path === "/api/tasks/t-new/attachments")?.body).toMatchObject({ name: "screenshot.png", mime: "image/png", data: btoa("shot") });
+    expect(posts).toEqual(["/api/chats"]);
+    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({
+      agent: "chief-of-staff",
+      text: "Attached a file",
+      request: expect.stringMatching(UUID),
+      files: [{ name: "screenshot.png", mime: "image/png", data: btoa("shot") }],
+    });
     expect(location.hash).toBe("#/agents/t/chief-of-staff/c/t-new");
     expect(el.querySelector(".mate-chat")?.textContent).toContain("Attached a file");
     expect(el.querySelector(".mate-chat")?.textContent).not.toContain("screenshot.png");
@@ -841,15 +862,14 @@ describe("a new chat from a teammate's page", () => {
     expect(location.hash).toBe("#/agents/t/chief-of-staff/c/t-new");
   });
 
-  it("carries a newer draft into the chat when Retry resumes a failed attachment", async () => {
+  it("carries a newer draft into the chat when Retry starts it", async () => {
     const state = { thread: thread({ comments: [comment("n1", "me", "see the log")] }) };
-    let uploads = 0;
+    let attempts = 0;
     const { el } = await mountApp("#/agents/t/chief-of-staff", (path, method) => {
       if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
       if (path === "/api/agents") return answer(agents);
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats());
-      if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
-      if (path === "/api/tasks/t-new/attachments" && method === "POST") return ++uploads === 1 ? answer({ code: "upload_failed", why: "upload refused" }, 422) : answer({ id: "f1" });
+      if (path === "/api/chats" && method === "POST") return ++attempts === 1 ? answer({ code: "bad_file", why: "the file is too big" }, 422) : answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
       if (path === "/api/tasks/t-new") return answer(state.thread);
       return undefined;
     });
@@ -861,8 +881,10 @@ describe("a new chat from a teammate's page", () => {
     await typeInto(box, "see the log");
     await enter(box);
     await settle();
-    // The chat exists and only its file was refused. The owner writes more before retrying the file.
+    // The start was refused. The owner writes more before retrying.
     await typeInto(box, "see the log and the plan");
+    Object.defineProperty(input, "files", { value: [new File(["shot"], "screenshot.png", { type: "image/png" })], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
     const retry = [...el.querySelectorAll<HTMLButtonElement>(".mate-chat .msg.owner.pending.failed button")].find((b) => b.textContent === "Retry")!;
     await act(async () => retry.click());
     await settle();
@@ -870,6 +892,9 @@ describe("a new chat from a teammate's page", () => {
     expect(localStorage.getItem("draft:new:chief-of-staff")).toBeNull();
     expect(localStorage.getItem("draft:t-new")).toBe("see the log and the plan");
     expect(el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!.value).toBe("see the log and the plan");
+    const chips = [...el.querySelectorAll(".mate-chat .attach-chip")].map((c) => c.textContent);
+    expect(chips).toHaveLength(1);
+    expect(chips[0]).toContain("screenshot.png");
   });
 });
 
@@ -995,27 +1020,6 @@ describe("audit: handoffs and late completions", () => {
     expect(localStorage.getItem("draft:t-new")).toBeNull();
   });
 
-  it("carries words typed after an attachment failed into the chat Open the chat enters", async () => {
-    const { el } = await open({ thread: thread() }, (path, method) => {
-      if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
-      if (path === "/api/tasks/t-new/attachments") return answer({ code: "upload_failed", why: "upload refused" }, 422);
-      if (path === "/api/tasks/t-new") return answer(thread({ id: "t-new", identifier: "WOR-9", title: "A", comments: [comment("n1", "me", "see the log")] }));
-      return undefined;
-    });
-    await newChat(el);
-    const input = panel(el).querySelector<HTMLInputElement>('input[type="file"]')!;
-    Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" })], configurable: true });
-    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
-    await typeInto(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "see the log");
-    await enter(panel(el).querySelector("textarea")!);
-    await settle();
-    await typeInto(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "and the plan");
-    await click(panel(el), "Open the chat");
-    await settle();
-    expect(panel(el).querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("and the plan");
-    expect(panel(el).querySelector(".attach-chip")?.textContent).toContain("build.log");
-    expect(localStorage.getItem("draft:new:chief-of-staff")).toBeNull();
-  });
 });
 
 describe("roster faces in the Chat tab", () => {

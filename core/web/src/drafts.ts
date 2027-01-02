@@ -33,11 +33,6 @@ export function carryDraftFiles(from: string, to: string): void {
   saveDraftFiles(to, [...savedDraftFiles(to), ...files]);
 }
 
-/** Forget a draft key's unsent files when its draft is explicitly discarded. */
-export function dropDraftFile(key: string): void {
-  filesByDraft.delete(key);
-}
-
 /** Forget every unsent attachment (sign-out or another account). */
 export function dropDraftFiles(): void {
   filesByDraft.clear();
