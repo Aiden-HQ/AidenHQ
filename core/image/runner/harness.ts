@@ -40,8 +40,9 @@ export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: str
 // `preSamplingCompact`: the failed turn's stderr diagnostic saying Codex could not compact the thread before sampling: the
 // thread cannot be resumed and the agent reruns the turn once on a fresh thread.
 // `interrupted`: the turn ended interrupted with no error (Codex cancelled it when steered): the thread is saved for resume.
+// `interim`: `final` came before the turn's last call, with no message after it.
 // `preTurn`: the run failed before `turn/start`, so the prompt never reached the model and a connection retry sends it again.
-export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string; contextOverflow?: true; nonResumable?: true; preSamplingCompact?: string; interrupted?: true; preTurn?: true };
+export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string; contextOverflow?: true; nonResumable?: true; preSamplingCompact?: string; interrupted?: true; interim?: true; preTurn?: true };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
 // A model refusing a thread because it no longer fits its context window: Codex's `contextWindowExceeded`, the provider code

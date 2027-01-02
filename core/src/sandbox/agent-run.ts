@@ -66,6 +66,8 @@ export type AgentRunEnd = {
   oom?: true | undefined;
   // The turn ended interrupted with no error: the saved thread resumes, so the machinery resumes the item.
   interrupted?: true | undefined;
+  // `final` came before the turn's last call, with no message after it.
+  interim?: true | undefined;
   // The box never connected to the launcher's listener (its result says so): a host firewall, not the agent.
   unreachable?: true | undefined;
 };
@@ -424,6 +426,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         let steps = 0;
         let oom = false;
         let interrupted = false;
+        let interim = false;
         let unreachable = false;
         if (row.state === "exited" || row.state === "collected") {
           const r = SessionResult.partial().safeParse(row.result);
@@ -435,6 +438,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
           steps = r.data?.steps ?? 0;
           oom = raw.data?.oom === true;
           interrupted = r.data?.interrupted === true;
+          interim = r.data?.interim === true;
           unreachable = r.data?.unreachable === true;
         } else {
           // Unobserved past both waits: lost, and its spend settles here.
@@ -444,7 +448,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         }
         await tx.query("update core.sandboxes set state = 'collected', updated_at = now() where workspace_id = $1 and id = $2", [a.ws, id]);
         await tx.query("select pg_notify('sandbox', $1)", [id]);
-        return { exit, final, why, stopReason: row.stop_reason, runState: row.run_state, steps, ...(oom ? { oom: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}), ...(unreachable ? { unreachable: true as const } : {}) };
+        return { exit, final, why, stopReason: row.stop_reason, runState: row.run_state, steps, ...(oom ? { oom: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}), ...(interim ? { interim: true as const } : {}), ...(unreachable ? { unreachable: true as const } : {}) };
       });
     },
   };
