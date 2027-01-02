@@ -718,10 +718,20 @@ describe("model provider sign-in", () => {
     answer = { kind: "auth", message: "the key was rejected" };
     await check();
     expect((await providerView(c, "openrouter"))?.view.state).toBe("needs_reconnect");
-    // The key the vendor refused once and takes again is back with nobody pressing Test.
-    answer = true;
-    await p.signin({ keys: { openrouter: { secret: "openrouter_key", check: async () => answer } } })(c.w.core.store).recheck(c.w.ws, "openrouter", Date.now());
-    expect((await providerView(c, "openrouter"))?.view.state).toBe("connected");
+    // The key the vendor refused once and takes again is back with nobody pressing Test, and with no paid call.
+    let accepts = false;
+    const auto = p.signin({ keys: { openrouter: { secret: "openrouter_key", check: async () => Promise.reject(new Error("a paid call")), accepts: async () => accepts } } })(c.w.core.store);
+    await p.creds.saveSecret("openrouter_key", "sk-saved");
+    const now = Date.now();
+    const state = async (at: number) => (await auto.recheck(c.w.ws, "openrouter", at), (await providerView(c, "openrouter"))?.view.state);
+    expect(await state(now)).toBe("needs_reconnect");
+    accepts = true;
+    expect(await state(now + 30_000)).toBe("needs_reconnect");
+    expect(await state(now + 61_000)).toBe("connected");
+    // Back once, its next refusal is looked at again at once.
+    await c.report("openrouter", { status: "needs_connect" });
+    p.clock.t = Date.now() + 1_000;
+    expect(await state(now + 62_000)).toBe("connected");
   });
 
   test("a pasted provider key is saved where the provider reads it, checked, and never echoed", async () => {

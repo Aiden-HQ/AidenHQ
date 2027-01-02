@@ -14,6 +14,8 @@ afterEach(closeSignin);
 
 const ref = (ws: WorkspaceId) => ({ ws, agent: AgentId.parse(randomUUID()), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const });
 
+type Credentials = Parameters<typeof createMcp>[0]["credentials"];
+
 // A connected sign-in to the fake vendor, its token good for an hour; `read` is an agent's read of its `ping`.
 async function connected(name = "sgn-dyn") {
   const s = await setup({ kernelCredentials: true });
@@ -28,10 +30,10 @@ async function connected(name = "sgn-dyn") {
   const row = async (c = name) => (await s.w.q("select status, problem, outage_since, app_refused from core.connections where workspace_id = $1 and name = $2", [ws, c]))[0];
   const calls = (method: string, tok?: string) => s.v.stats.mcp.filter((m) => m.method === method && (tok === undefined || m.token === tok)).length;
   // The kernel's own MCP client on this vendor, for what an agent's read can't drive: a write, a deadline, a caller's end.
-  const client = (timeoutMs = 300_000) =>
+  const client = (timeoutMs = 300_000, credentials: Partial<Credentials> = {}) =>
     createMcp({
       net: netPolicy({ allow: [`127.0.0.1:${s.v.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] }),
-      credentials: s.w.host.credentials,
+      credentials: { ...s.w.host.credentials, ...credentials },
       target: () => ({ url: `${s.v.base}/mcp`, headers: {}, credential: true, timeoutMs }),
     });
   return { s, token, put, read, row, calls, client };
@@ -170,6 +172,24 @@ test("a token that can't be renewed asks for a reconnect only when the vendor re
   refusals = Infinity;
   expect(await c.read()).toMatchObject({ kind: "failed", unauthorized: true });
   expect(await c.row()).toMatchObject({ status: "needs_connect" });
+});
+
+test("a refusal older than a newer answer signs nothing out, and recording one never holds a call that has ended", async () => {
+  const c = await connected();
+  await c.put("sgn-dyn", false);
+  c.s.v.cfg.mcp = (r) => (r.method === "tools/call" ? { status: 401 } : undefined);
+  const creds = c.s.w.host.credentials;
+  const call = (renew: NonNullable<Credentials["renew"]>, signal?: AbortSignal) =>
+    c.client(300_000, { renew }).request("sgn-dyn", "default", "tools/call", { name: "ping", arguments: {} }, { write: false, ...(signal ? { signal } : {}) });
+  // Another call that began later is answered while this one's second refusal is on its way.
+  await call(async (b) => {
+    if (b.confirmed) await creds.observe("sgn-dyn", "ok", Date.now() + 1, "it answered");
+    return creds.renew(b);
+  });
+  expect(await c.row()).toMatchObject({ status: "connected" });
+  const ended = new AbortController();
+  expect(await call((b) => (b.confirmed ? (ended.abort(), new Promise(() => undefined)) : creds.renew(b)), ended.signal)).toMatchObject({ kind: "http", status: 401 });
+  expect(ended.signal.aborted).toBe(true);
 });
 
 test("a sign-in the vendor takes again comes back by itself, with the connections that borrow it", async () => {

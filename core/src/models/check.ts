@@ -41,7 +41,7 @@ export type ProviderSigninDeps = {
   /** The claude box: `spawn` starts one run in it (the launcher starts the box itself). */
   claude?: { spawn(run: ClaudeRun): BoxProcess; urlWaitMs?: number; exitWaitMs?: number; commandMs?: number; changed?(): void };
   /** The providers that take a pasted key (`Provider.key`): the vault secret it lives in and its live check. */
-  keys?: Partial<Record<ProviderId, { secret: string; check(key: string): Promise<Checked> }>>;
+  keys?: Partial<Record<ProviderId, { secret: string; check(key: string): Promise<Checked>; /** Whether the vendor says it takes the key, asked without a model call: what the automatic recheck spends. */ accepts?(key: string): Promise<boolean> }>>;
 };
 
 /** A real call on the provider: its model list loaded and one short answer streamed to the end. */
