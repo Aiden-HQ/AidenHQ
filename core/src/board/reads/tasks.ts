@@ -52,7 +52,6 @@ export const Row = z.object({
   project_id: z.string().nullable(),
   parent_id: z.string().nullable(),
   schedule_id: z.string().nullable(),
-  merged_into: z.string().nullable(),
   live_run: z.string().nullable(),
   owed: z.boolean(),
   failed: z.boolean(),
@@ -73,7 +72,7 @@ export type Row = z.infer<typeof Row>;
 // $1 workspace, $2 the viewing user; callers append their own `where`. A card list leaves the description out.
 const cardSql = (body: boolean) => `select t.id, t.number, t.title, ${body ? "t.body, " : ""}t.status, t.priority, t.labels, t.assignee_agent_id, t.assignee_user_id, g.name as agent_name,
     (select f.name from core.agents f where f.workspace_id = t.workspace_id and f.id = case when t.created_by->>'agent' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.created_by->>'agent')::uuid end) as filed_by,
-    t.created_at, t.updated_at, t.bucket, t.bucket_since::text as bucket_since, t.plan_on::text as plan_on, t.executor, t.project_id, t.parent_id, t.schedule_id, t.merged_into,
+    t.created_at, t.updated_at, t.bucket, t.bucket_since::text as bucket_since, t.plan_on::text as plan_on, t.executor, t.project_id, t.parent_id, t.schedule_id,
     p.live_run, coalesce(p.revision > p.acked, false) as owed, coalesce(${FAILED("p")}, false) as failed,
     r.state as run_state, r.started_at as run_started,
     (select count(*) from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and ${OPEN_TASK("c")}) as open_children,
@@ -196,7 +195,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   const labels = await labelColors(tx, i.ws);
   const c: Ctx = { today, labels: new Map(labels.map((l) => [l.name, l.color])) };
   // Owner chats have their own lists (an agent's Chats, a task's side chat), never the Tasks boards.
-  const base = `${CARD} where t.workspace_id = $1 and t.merged_into is null and t.chat_agent is null`;
+  const base = `${CARD} where t.workspace_id = $1 and t.chat_agent is null`;
   const rows = async (where: string, params: unknown[], tail: string) => (await tx.query(`${base} and ${where} ${tail}`, [i.ws, i.user, ...params])).rows.map((r) => Row.parse(r));
   // Unranked tasks go newest first by number, which no edit changes: a row keeps its place while others close around it.
   const mine = await rows(`t.assignee_user_id = $2 and ${OPEN_TASK("t")}`, [], `order by t.bucket_rank nulls last, t.number desc limit ${MINE_MAX}`);
@@ -381,7 +380,6 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   const replyOf = new Map(comments.rows.map((x) => CommentRow.parse(x)).filter((m) => m.kind === "comment" && m.author.kind === "agent" && m.author.attempt).map((m) => [m.author.attempt!, m.id]));
   const parent = r.parent_id ? await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = $2", [i.ws, r.parent_id]) : undefined;
   const kids = await tx.query("select id, number, title, status from core.tasks where workspace_id = $1 and parent_id = $2 order by number", [i.ws, id]);
-  const merged = r.merged_into ? await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = $2", [i.ws, r.merged_into]) : undefined;
   const attempts = await tx.query("select a.id, g.name, a.state, a.started_at, a.ended_at, a.why, a.waiting from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where a.workspace_id = $1 and a.task_id = $2 order by a.started_at desc limit 20", [i.ws, id]);
   // A live run sleeping off a provider plan limit says so, from its own wait record (a chat shows it instead of "is working").
   const modelPaused = attempts.rows.map((a) => modelPauseOf(a.waiting)).find(Boolean);
@@ -430,7 +428,6 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     expired: await decisionRows(tx, i.ws, { task: id, expired: true, limit: 5 }),
     ...(c0.key === null ? {} : { questions: (await questionsOf(tx, i.ws, id)).map(questionView) }),
     attempts: attempts.rows.map((a) => z.object({ id: z.string(), name: z.string(), state: z.string(), started_at: z.date(), ended_at: z.date().nullable(), why: z.string().nullable() }).transform((x) => ({ id: x.id, agent: x.name, state: x.state, startedAt: iso(x.started_at), endedAt: isoOrNull(x.ended_at), why: x.why })).parse(a)),
-    mergedInto: merged?.rows[0] ? taskRefOf(merged.rows[0]) : null,
     chat: c0.key !== null && c0.name !== null ? { agent: { key: c0.key, name: c0.name }, standing: c0.standing } : null,
     aside: side.rows[0] ? taskRefOf(side.rows[0]) : null,
     asideOf: c0.of_id !== null && c0.of_number !== null && c0.of_title !== null ? { id: c0.of_id, identifier: identifier(c0.of_number), title: c0.of_title } : null,

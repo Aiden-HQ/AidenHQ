@@ -261,7 +261,8 @@ function mapSecret(a: FetchArgs, name: string, raw: string, fields: string[]): s
 }
 
 export function hostFns(d: HostDeps): Map<string, HostFn> {
-  const txs = new Map<string, { call: LiveCall; client: pg.PoolClient }>();
+  // `last`: the transaction's newest statement. One client runs one statement at a time, whatever a module sends at once.
+  const txs = new Map<string, { call: LiveCall; client: pg.PoolClient; last: Promise<unknown> }>();
   // A call holds up to MAX_STREAMS streams, each under its own name (the unnamed one is the call's default): the frames of a named
   // stream come back tagged with its name, so one listen can hold several vendor connections (Slack's app-level tokens, one each).
   const streams = new WeakMap<LiveCall, Map<string, { close(): void; send?(text: string): Promise<void> }>>();
@@ -275,7 +276,12 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   add("db.query", z.strictObject({ sql: z.string().min(1), params: z.array(z.unknown()).default([]), tx: z.string().optional() }), hasDb, async (call, a) => {
     const t = a.tx ? txs.get(a.tx) : undefined;
     if (a.tx && t?.call !== call) refuse("no open transaction with that id on this call");
-    return d.db.query(call.module.name, a.sql, a.params, call.deadline, { ...(t ? { tx: t.client } : {}), alive: () => !call.ended && Date.now() < call.deadline });
+    const alive = () => !call.ended && Date.now() < call.deadline;
+    if (!a.tx || !t) return d.db.query(call.module.name, a.sql, a.params, call.deadline, { alive });
+    const id = a.tx;
+    const run = t.last.then(() => (txs.has(id) ? d.db.query(call.module.name, a.sql, a.params, call.deadline, { tx: t.client, alive }) : refuse("the transaction ended")));
+    t.last = run.catch(() => undefined);
+    return run;
   }, true);
   add("db.tx", z.strictObject({ op: z.enum(["begin", "commit", "rollback"]), tx: z.string().optional() }), hasDb, async (call, a) => {
     if (a.op === "begin") {
@@ -287,17 +293,19 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         return refuse("the call ended");
       }
       const id = randomUUID();
-      txs.set(id, { call, client });
+      const open = { call, client, last: Promise.resolve<unknown>(undefined) };
+      txs.set(id, open);
       // A transaction the module leaves open rolls back when its call ends.
       call.cleanup.push(() => {
         if (!txs.delete(id)) return;
-        void client.query("rollback").catch(() => undefined).finally(() => client.release());
+        void open.last.then(() => client.query("rollback")).catch(() => undefined).finally(() => client.release());
       });
       return id;
     }
     const t = a.tx ? txs.get(a.tx) : undefined;
     if (!t || t.call !== call || !a.tx) return refuse("no open transaction with that id on this call");
-    txs.delete(a.tx);
+    await t.last;
+    if (!txs.delete(a.tx)) return refuse("the call ended");
     try {
       await t.client.query(a.op);
     } finally {

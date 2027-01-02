@@ -886,7 +886,7 @@ export function startRouter(d: RouterDeps, o: { maxEvents?: number; budgetMs?: n
       }
     }
   };
-  // Replay of a withheld event (the Board's Replay on the router's subscription, or the Fleet Steward's op): drains its queue.
+  // Replay of a withheld event (the Fleet Steward's op on the router's subscription): drains its queue.
   // Under the router's row lock, the queue's oldest open event is copied when no copy of the queue is unrouted yet; otherwise
   // nothing happens, so a second request, concurrent or later, is harmless. Each routed copy copies the next.
   const replay = (ws: WorkspaceId, at: bigint, by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>): Promise<void | Refusal> =>

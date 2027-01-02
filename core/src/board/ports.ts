@@ -5,7 +5,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { CatalogModel } from "../models/index.ts";
-import type { BoardHealthPost, Churn, PrivacyState, Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
+import type { BoardHealthPost, Churn, PrivacyState, Today, TodayRead, UpdateStatus } from "./contract.ts";
 import type { Report } from "../kinds/telemetry.ts";
 import type { SearchPorts } from "../search/index.ts";
 import type { SummaryDeps } from "./reads/summary.ts";
@@ -19,14 +19,10 @@ export type TodayPort = { today(ws: WorkspaceId, user: UserId): Promise<{ today?
 export type StatusFacts = { model: { ready: boolean; state: "ready" | "quota" | "auth" }; reach: { set: boolean; transports: string[]; /** The same channels with the title of the module that declares each. */ channels: { connection: string; title: string }[] }; connected: string[] };
 export type StatusPort = { facts(ws: WorkspaceId): Promise<StatusFacts> };
 
-/** Phase 4's source functions. `resync` is the runner's own (S7 for a scope; it calls the vendor, so never inside a
- * transaction), as is `replay` (Q6: the consumer delivers the event in its own transactions). `whyNot` (Dispositions) and a
- * subscription's resync (Q5) run in the route's transaction. */
+/** `resync`: the runner's own, which calls the vendor, so never inside a transaction. A subscription's runs in the route's. */
 export type SourcesPort = {
   resync(ws: WorkspaceId, source: string, account: string, scope: string): Promise<void | Refusal>;
-  whyNot(tx: Tx, ws: WorkspaceId, q: string, o: { since?: Date; limit: number }): Promise<WhyHit[]>;
   resyncSubscription(tx: Tx, ws: WorkspaceId, subscription: string, by: Actor): Promise<undefined | Refusal>;
-  replay(ws: WorkspaceId, subscription: string, position: bigint, by: Actor): Promise<void | Refusal>;
 };
 
 /** A module page's own setting keys (its `board.pages` `settings`), which a page-limited save may touch. */

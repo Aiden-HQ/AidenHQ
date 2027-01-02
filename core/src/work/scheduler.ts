@@ -118,7 +118,7 @@ async function active(w: W, schedule: string): Promise<boolean> {
 // An agent has open work while a task of its own (not a routine's run of either kind, not a standing chat) is open or waits on the owner.
 async function hasOpenWork(w: W, agent: AgentId): Promise<boolean> {
   const { rowCount } = await w.tx.query(
-    `select 1 from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and ${OPEN_TASK()} and schedule_id is null and coalesce(created_by->>'kind', '') <> 'schedule' and chat_agent is null and merged_into is null limit 1`,
+    `select 1 from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and ${OPEN_TASK()} and schedule_id is null and coalesce(created_by->>'kind', '') <> 'schedule' and chat_agent is null limit 1`,
     [w.ws, agent],
   );
   return (rowCount ?? 0) > 0;
@@ -482,7 +482,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     const now = deps.now();
     const idle = new Date(now.getTime() - STALE_DAYS * DAY);
     // A task agent work waits on is never stale: its age is the agent's wait, not the owner's neglect.
-    const triage = `assignee_user_id is not null and ${OPEN_TASK()} and coalesce(bucket, 'triage') = 'triage' and schedule_id is null and merged_into is null and not ${blocksAgentWork("core.tasks")}`;
+    const triage = `assignee_user_id is not null and ${OPEN_TASK()} and coalesce(bucket, 'triage') = 'triage' and schedule_id is null and not ${blocksAgentWork("core.tasks")}`;
     await store.pool.query(`update core.tasks set stale_at = null where stale_at is not null and (updated_at > stale_at or ${blocksAgentWork("core.tasks")})`);
     const marks = await store.pool.query(`select workspace_id, id from core.tasks where ${triage} and stale_at is null and updated_at <= $1 limit 500`, [idle]);
     for (const r of marks.rows.map((x) => StaleKey.parse(x))) {
@@ -555,7 +555,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     rebalance(store, deps),
     // A routine that moved to another agent hands its former standing task over.
     { name: "handoffs", due: () => HANDOFFS, run: handOffs },
-    { name: "orphans", due: () => "select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p join core.engine_runs t on t.run = p.live_run where t.outcome = 'failed' limit 500", run: orphans },
+    // A subquery, not a join: a join may read every run ever kept to find the few live ones.
+    { name: "orphans", due: () => "select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p where p.live_run is not null and (select t.outcome from core.engine_runs t where t.run = p.live_run) = 'failed' limit 500", run: orphans },
     { name: "unarmed sweep", when: () => !unarming.busy, everyMs: HOUR, run: async () => background("the unarmed checks", unarming.run(true)) },
     { name: "unarmed", when: () => !unarming.busy, due: () => "select 1 from core.unarmed_checks limit 1", run: async () => background("the unarmed checks", unarming.run(false)) },
     { name: "ticks", when: () => o.ticks !== false, due: ticksDue, run: ticks },

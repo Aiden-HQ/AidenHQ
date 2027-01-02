@@ -381,7 +381,7 @@ test("fleet_status's dead_events caps at the 20 groups with the newest occurrenc
   const subjects = s.dead_events.items.map((r) => r.subject);
   expect(subjects).toEqual(["subscription:revived", ...Array.from({ length: 19 }, (_, i) => `subscription:g${i + 1}`)]);
   expect(subjects).not.toContain("subscription:g21");
-  expect(s.dead_events.items[0]).toEqual({ subject: "subscription:revived", reader: null, outcome: "poison", count: 2, why: "new", since: at(50 * 24 * HOUR_MS) });
+  expect(s.dead_events.items[0]).toEqual({ subject: "subscription:revived", reader: null, outcome: "poison", count: 2, why: "new", since: at(50 * 24 * HOUR_MS), newest: at(5 * 60_000) });
 }, 60_000);
 
 test("fleet_status.queued waits for the scheduler's due prefix instead of reporting p.due_at", async () => {
@@ -1276,4 +1276,36 @@ test("fleet_due is empty on a quiet fleet and names what holds rows; the routine
   const manifest = z.object({ routines: z.record(z.string(), z.object({ only_if: z.unknown().optional() }).loose()) }).loose().parse(Bun.YAML.parse(await Bun.file(new URL("../../modules/fleet-steward/manifest.yaml", import.meta.url)).text()));
   expect(manifest.routines["fleet-check"]?.only_if).toEqual({ tool: "core.fleet_due", nonempty: ["lists"] });
   expect(manifest.routines["owner-triage"]?.only_if).toEqual({ tool: "core.fleet_due", nonempty: ["owner_due"] });
+}, 30_000);
+
+test("fleet_due counts dead events and waiting asks a finished check has seen only when one is newer, and once a day", async () => {
+  w = await world();
+  const x = w;
+  const due = async () => (await x.tx((y) => fleetDue(y.tx, y.ws, new Date()))).lists.filter((l) => l === "dead_events" || l === "asked").sort();
+  const dead = (subject: string) => x.q("insert into core.dispositions (workspace_id, subject_kind, subject, position, outcome, why, at) values ($1, 'subscription', $2, 42, 'poison', 'boom', now() - interval '3 hours')", [x.ws, subject]);
+  const a = await x.agent("a");
+  // An ask joins the list an hour after its task last moved: `minutes` ago is past that hour.
+  const ask = async (minutes: number) => {
+    const t = await quiet(x, a, "an ask");
+    await x.q(`update core.tasks set status = 'waiting_owner', waiting_on = '{"kind": "reply", "requester": {"kind": "agent"}}', updated_at = now() - make_interval(mins => $2) where id = $1`, [t, 60 + minutes]);
+  };
+  await dead("subscription:s1");
+  await ask(180);
+  expect(await due()).toEqual(["asked", "dead_events"]);
+  const check = await quiet(x, a, "check");
+  const only = { tool: "core.fleet_due", nonempty: ["lists"] };
+  const [s] = await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at) values ($1, $2, $3, now() + interval '1 year') returning id", [x.ws, a, JSON.stringify({ title: "check", only_if: only })]);
+  await x.q("update core.tasks set schedule_id = $2 where id = $1", [check, s?.id]);
+  // A check that failed saw nothing.
+  await run(x, a, check, { state: "failed", started: 90 });
+  expect(await due()).toEqual(["asked", "dead_events"]);
+  await run(x, a, check, { state: "done", started: 60 });
+  expect(await due()).toEqual([]);
+  await x.q("update core.dispositions set at = now() - interval '30 minutes'");
+  await ask(30);
+  expect(await due()).toEqual(["asked", "dead_events"]);
+  await run(x, a, check, { state: "done", started: 10 });
+  expect(await due()).toEqual([]);
+  await x.q("update core.attempts set started_at = started_at - interval '1 day' where task_id = $1", [check]);
+  expect(await due()).toEqual(["asked", "dead_events"]);
 }, 30_000);

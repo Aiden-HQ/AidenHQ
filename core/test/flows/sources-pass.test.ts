@@ -86,7 +86,9 @@ test("dead time cursor re-reads with overlap", () =>
     await s.nextPass();
     await s.settled();
     expect((await s.events()).sort()).toEqual(["acct/message:c1/a", "acct/message:c1/b", "acct/message:c1/c", "acct/message:c1/d"]);
-    expect((await s.dispositions()).map((x) => x.outcome)).toEqual(["repaired", "resynced"]);
+    // The walk closed no recorded gap, so it leaves no record of its own.
+    expect((await s.dispositions()).map((x) => x.outcome)).toEqual(["repaired"]);
+    expect(await s.coreEvents("source.resynced")).toEqual([]);
     expect(v.log.filter((l) => l === "start:c1:now").length).toBe(2);
     expect(Number((await s.w.q("select count(*) as n from src_meta.ingest_run where status = 'gap'"))[0].n)).toBe(1);
   }), 30_000);
@@ -333,7 +335,6 @@ test("a refused history page cursor restarts the walk inside the same frozen ran
     expect(walked.length).toBeGreaterThan(1);
     expect(walked.every((l) => l.includes(`"since":"${from}"`))).toBe(true);
     expect(v.log.filter((l) => l === "start:c1:now").length).toBe(0);
-    expect((await s.dispositions()).map((x) => x.outcome)).toContain("resynced");
   }), 30_000);
 
 test("a baseline history page-cursor refusal waits on the history clock without delaying live polling", () =>
@@ -700,6 +701,7 @@ test("a resync on an empty live scope starts the history walk", () =>
     await until("the rebuild walk ends", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
     expect(Number((await s.w.q("select count(*) as n from src_test.message where baseline"))[0].n)).toBe(3);
     expect(await s.events()).toEqual([]);
+    expect(await s.coreEvents("source.resynced")).toHaveLength(1);
   }), 30_000);
 
 test("connect, disconnect and reconnect run through the scheduler", () =>

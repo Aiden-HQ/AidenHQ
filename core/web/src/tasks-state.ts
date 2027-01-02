@@ -113,7 +113,6 @@ export function useTasks() {
         toast(to === "me" ? `${c.title} · back on your list` : `${c.title} · handed to ${name}`, c.assignee ? undo("assign", back) : undefined);
       });
     },
-    merge: (c: Card, into: Card) => write({ gone: new Set([c.id]) }, () => tasksApi.merge(c.id, into.id), "merge").then((r) => r && toast(`Merged into ${into.title}`, { label: "Open", run: () => void (location.hash = `#/t/${into.identifier}`) })),
     retry: (c: Card) => write({}, () => tasksApi.retry(c.id), "retry").then((r) => r && toast(`${c.title} · trying again`)),
     /** Stops the running work; the task stays open. */
     stop: (c: Card, run: string) => write({}, () => tasksApi.stop(c.id, run), "stop").then((r) => r && toast(r.stopped ? `${c.title} · stopped` : `${c.title} · nothing was running`)),

@@ -2,18 +2,29 @@ import { expect, test } from "bun:test";
 import type { Executor, ToolPorts, ToolResult } from "../../src/writes/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { world } from "../fixture.ts";
+import { until } from "../until.ts";
 import { seedKernelModule } from "../../src/modhost/index.ts";
 
 // A box's write is one operation of its work item. A box that lost a reply, or a recovered execution, makes the same call again under
 // a new step key (its step names carry the box generation); it is the write already recorded, never a second send.
-const vendor: { calls: unknown[]; answer: () => Awaited<ReturnType<Executor["execute"]>> } = { calls: [], answer: () => ({ outcome: "delivered", result: { id: "m1" } }) };
+type Answer = Awaited<ReturnType<Executor["execute"]>>;
+const vendor: { calls: unknown[]; answer: () => Answer | Promise<Answer> } = { calls: [], answer: () => ({ outcome: "delivered", result: { id: "m1" } }) };
 // `route.pick`: a test's own answer by connection (a routed send's legs answer differently).
-const route: { pick?: ((c: { connection: string }) => Awaited<ReturnType<Executor["execute"]>>) | undefined } = {};
+const route: { pick?: ((c: { connection: string }) => Answer | Promise<Answer>) | undefined } = {};
 const executor: Executor = { execute: async (c) => (vendor.calls.push(c.args), route.pick ? route.pick(c) : vendor.answer()) };
 // `account.now`: the owner leg's default sign-in as the router pins it (absent: it signs nobody in).
 const account: { now?: string | null | undefined } = {};
 // The vendor's prepare binds the account a call names, as a signed-in connection's does.
-const tools: ToolPorts = { prepare: async (_ref, c) => ({ args: c.args, ...(c.account ? { account: c.account } : {}) }), read: async () => ({ kind: "refused", code: "not_wired", why: "no reads here" }) };
+// `signedOut.now`: a connection that lost its sign-in, refused before anything is recorded as the module host refuses it.
+const signedOut: { now?: string | undefined } = {};
+// `preparing.hold`: what the next prepare waits for, so another call overtakes it.
+const preparing: { hold?: (() => Promise<unknown>) | undefined } = {};
+const tools: ToolPorts = { prepare: async (_ref, c) => {
+  const hold = preparing.hold;
+  preparing.hold = undefined;
+  await hold?.();
+  return c.connection === signedOut.now ? { kind: "refused", code: "not_connected", why: `${c.connection} is not connected` } : { args: c.args, ...(c.account ? { account: c.account } : {}) };
+}, read: async () => ({ kind: "refused", code: "not_wired", why: "no reads here" }) };
 const fresh = sharedWorld(() => world({ executor, tools, accountOf: async (c) => (c === "owner" ? account.now : undefined) }));
 
 async function rig(name: string, calls: { step: string; epoch: string; text: string }[]) {
@@ -34,7 +45,6 @@ async function rig(name: string, calls: { step: string; epoch: string; text: str
 }
 const rows = (w: Awaited<ReturnType<typeof fresh>>, task: string) => w.q("select state from core.writes where task_id = $1 order by created_at", [task]);
 
-type Answer = ReturnType<typeof vendor.answer>;
 const delivered: Answer = { outcome: "delivered", result: { id: "m1" } };
 const hello = (n: number) => ({ step: `mcp:box:${n}:r1`, epoch: `box:${n}`, text: "hello" });
 const again = (box: number, r: number) => ({ step: `mcp:box:${box}:r${r}`, epoch: `box:${box}`, text: "again" });
@@ -60,6 +70,63 @@ test.each(stories)("%s", async (title, answers, calls, expected, sent, states) =
   expect(results).toEqual(expected);
   expect(vendor.calls).toHaveLength(sent);
   expect((await rows(w, task)).map((r) => r.state)).toEqual(states);
+});
+
+test("a call asked again in the same generation while its first send never answered is not sent a second time", async () => {
+  // The kernel died (or the box gave up waiting) mid-send: the box goes on in its own generation and asks again under a new request.
+  const w = await fresh();
+  vendor.calls = [];
+  const agent = await w.agent("ops-cut");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
+  const results: ToolResult[] = [];
+  const answer = Promise.withResolvers<Answer>();
+  vendor.answer = () => (vendor.calls.length === 1 ? answer.promise : delivered);
+  const call = { connection: "chat", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: "box:1" };
+  w.bodies.set(agent, async (a) => {
+    const first = a.tool("mcp:box:1:r1", call);
+    await until("the first send to reach the vendor", async () => vendor.calls.length);
+    results.push(await a.tool("mcp:box:1:r2", call));
+    answer.resolve(delivered);
+    results.push(await first);
+    // Once the first one answered, the same call is a second one, meant.
+    results.push(await a.tool("mcp:box:1:r3", call));
+    return {};
+  });
+  const task = await w.task(agent);
+  await w.settled(task);
+  expect(results).toMatchObject([{ kind: "refused", code: "in_flight" }, { kind: "ok" }, { kind: "ok" }]);
+  expect(vendor.calls).toHaveLength(2);
+  expect(await rows(w, task)).toEqual([{ state: "delivered" }, { state: "delivered" }]);
+});
+
+test("two requests of one call that overlap are one send: the later to be recorded finds the other at the vendor", async () => {
+  const w = await fresh();
+  vendor.calls = [];
+  const agent = await w.agent("ops-overlap");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
+  const results: ToolResult[] = [];
+  const held = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<Answer>();
+  vendor.answer = () => answer.promise;
+  const call = { connection: "chat", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: "box:1" };
+  w.bodies.set(agent, async (a) => {
+    const overtaken = Promise.withResolvers<void>();
+    preparing.hold = () => (held.resolve(), overtaken.promise);
+    const later = a.tool("mcp:box:1:r1", call);
+    await held.promise;
+    const sending = a.tool("mcp:box:1:r2", call);
+    await until("the overtaking send to reach the vendor", async () => vendor.calls.length);
+    overtaken.resolve();
+    // Sent too, it would answer with this; refused, it answers without the vendor.
+    setTimeout(() => answer.resolve(delivered), 300);
+    results.push(await later, await sending);
+    return {};
+  });
+  await w.settled(await w.task(agent));
+  expect(results).toMatchObject([{ kind: "refused", code: "in_flight" }, { kind: "ok" }]);
+  expect(vendor.calls).toHaveLength(1);
 });
 
 test("a recovered execution of the item (its execution generation advanced) re-issuing a call is the write already made", async () => {
@@ -152,7 +219,8 @@ test("a routed call made again in a later generation is answered by the second l
 });
 
 // Two stub legs and the routed tool over them; the agent holds only the routed tool. `bot(n)`: the first leg's nth answer.
-async function routedRig(bot: (n: number) => Answer, gens: { epoch: string; steps: string[]; before?: (w: Awaited<ReturnType<typeof fresh>>) => unknown; args?: Record<string, unknown> }[]) {
+// `cut`: the box lost this generation's answer, so its call is still at the vendor (its nth) while the next ones are made.
+async function routedRig(bot: (n: number) => Answer | Promise<Answer>, gens: { epoch: string; steps: string[]; cut?: number; before?: (w: Awaited<ReturnType<typeof fresh>>) => unknown; args?: Record<string, unknown> }[], owner: () => Answer | Promise<Answer> = () => delivered, release?: () => void) {
   const w = await fresh();
   vendor.calls = [];
   const agent = await w.agent(`route-${crypto.randomUUID().slice(0, 8)}`);
@@ -161,19 +229,27 @@ async function routedRig(bot: (n: number) => Answer, gens: { epoch: string; step
   }
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'routed', 'send')", [w.ws, agent]);
   let n = 0;
+  const cut: Promise<ToolResult>[] = [];
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a) => {
     for (const g of gens) {
       await g.before?.(w);
-      for (const step of g.steps) results.push(await a.tool(step, { connection: "routed", tool: "send", args: g.args ?? { text: "hello" }, detachDecision: true, epoch: g.epoch }));
+      for (const step of g.steps) {
+        const answer = a.tool(step, { connection: "routed", tool: "send", args: g.args ?? { text: "hello" }, detachDecision: true, epoch: g.epoch });
+        if (g.cut) cut.push(answer), await until("the cut call to reach the vendor", async () => vendor.calls.length >= (g.cut ?? 0));
+        else results.push(await answer);
+      }
     }
+    release?.();
+    await Promise.all(cut);
     return {};
   });
-  route.pick = (c) => (c.connection === "bot" ? bot(n++) : delivered);
+  route.pick = (c) => (c.connection === "bot" ? bot(n++) : owner());
   const task = await w.task(agent);
   await w.settled(task);
   route.pick = undefined;
   account.now = undefined;
+  signedOut.now = undefined;
   await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'bot'", [w.ws]);
   const made = (await w.q("select connection, state, account from core.writes where task_id = $1 order by created_at", [task])).map((r) => `${String(r.connection)}:${String(r.state)}${r.account ? `:${String(r.account)}` : ""}`);
   return { results, made, sent: vendor.calls.length };
@@ -245,4 +321,26 @@ test("a routed call made again naming another account is refused as a conflict, 
   expect(sent).toBe(2);
   expect(results[0]).toEqual({ kind: "ok", result: { id: "m1" } });
   expect(results[1]).toMatchObject({ kind: "refused", code: "conflict" });
+});
+
+test("a routed call asked again in the same generation while its first leg is unanswered never goes out by the second, its connection signed out since", async () => {
+  const first = Promise.withResolvers<Answer>();
+  const { results, made, sent } = await routedRig(() => first.promise, [
+    { epoch: "box:1", steps: ["mcp:box:1:r1"], cut: 1 },
+    { epoch: "box:1", steps: ["mcp:box:1:r2"], before: () => (signedOut.now = "bot") },
+  ], undefined, () => first.resolve(delivered));
+  expect(results).toMatchObject([{ kind: "refused", code: "in_flight" }]);
+  expect(made).toEqual(["bot:delivered"]);
+  expect(sent).toBe(1);
+});
+
+test("a routed call asked again in the same generation while its second leg is unanswered never goes out by the first, reachable since", async () => {
+  const second = Promise.withResolvers<Answer>();
+  const { results, made, sent } = await routedRig((n) => (n === 0 ? unreachedBot : delivered), [
+    { epoch: "box:1", steps: ["mcp:box:1:r1"], cut: 2 },
+    { epoch: "box:1", steps: ["mcp:box:1:r2"] },
+  ], () => second.promise, () => second.resolve(delivered));
+  expect(results).toMatchObject([{ kind: "refused", code: "in_flight" }]);
+  expect(made).toEqual(["bot:failed", "owner:delivered"]);
+  expect(sent).toBe(2);
 });

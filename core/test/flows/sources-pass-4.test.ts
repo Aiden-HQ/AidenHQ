@@ -8,15 +8,6 @@ import { until } from "../until.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { MIN, HOUR, DAY, type S, run, account, replayed } from "../fixtures/sources-pass.ts";
 
-// Passes until the sweep has released the scope's expired claim: a pass skips a scope another transaction holds (the kernel's own
-// reconcile, on its first tick) and leaves it to the next one.
-const swept = (s: S) =>
-  until("the expired claim is released", async () => {
-    await s.api.due();
-    const sc = await s.scope();
-    return sc.live_run === null && sc;
-  });
-
 test("retention keeps 14 days of the ingest log and each scope's newest row, pass and retirement", () =>
   run({}, async (s) => {
     const ago = (d: number) => new Date(s.now().getTime() - d * DAY);
@@ -46,8 +37,6 @@ test("retention keeps 14 days of the ingest log and each scope's newest row, pas
 
 test("two accounts on one scope keep their own cursors and uncovered ranges", () =>
   // Both accounts declare `c1` and `b/c1`: account `a/b` scope `c1` and account `a` scope `b/c1` share the text `test/a/b/c1`.
-  // Declared, not hand-made: the kernel's own reconcile (its first tick, then hourly) may land at any point and retires a scope
-  // the source does not declare.
   run({ scopes: ["b/c1", "c1"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
     v.add("c1", "m1", s.now().getTime() + 1000);
     for (const account of ["a/b", "a"]) expect(await s.api.connect(s.w.ws, "test", account)).toBeUndefined();
@@ -188,7 +177,9 @@ test("every pass runs from the scheduler with no engine run, and the sweep relea
     await s.api.due();
     expect((await s.scope()).live_run).toBe("held");
     await claim("dead", true);
-    const released = await swept(s);
+    await s.api.due();
+    const released = await s.scope();
+    expect(released.live_run).toBeNull();
     expect(released.live_until).toBeNull();
     expect(released.last_error).toBe("the pass's run ended without finishing");
   }), 30_000);
@@ -203,7 +194,9 @@ test("an expired claim is released with its interrupted pass finished, leaving n
     // A pass that wrote its start marker and died before finishing, its claim left to expire.
     await s.w.db.owner.pool.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, status) values ($1, 'test', $2, $3, 'running')", [s.w.ws, scope, new Date(s.now().getTime() - 60_000)]);
     await s.w.q("update core.source_scopes set live_run = 'dead', live_until = now() - interval '1 minute' where workspace_id = $1 and source = 'test' and account = 'acct' and scope = 'c1'", [s.w.ws]);
-    const released = await swept(s);
+    await s.api.due();
+    const released = await s.scope();
+    expect(released.live_run).toBeNull();
     expect(released.last_error).toBe("the pass's run ended without finishing");
     expect(await s.w.q("select status from src_meta.ingest_run where source = 'test' and scope = $1 and status = 'running'", [scope])).toEqual([]);
     const finished = (await s.w.q("select error, status, finished_at from src_meta.ingest_run where source = 'test' and scope = $1 and error is not null order by id desc limit 1", [scope]))[0];

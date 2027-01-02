@@ -14,8 +14,6 @@ test("more than ten concurrent non-empty source pages commit on the default pool
   const s = await setup({ scopes, pageSize: 2 });
   try {
     expect((s.w.core.store.pool as unknown as { options: { max: number } }).options.max).toBe(10);
-    // Let the boot pass finish its hourly retention (it also takes the event head) before the sweep.
-    await s.w.core.pass();
     // Each account's rows are its own, so every page writes a new row and announces its event.
     const baseFetch = s.vendor.calls.fetch;
     s.vendor.calls.fetch = async (src, account, scope, from, mode, state, deadlineMs, now) => {

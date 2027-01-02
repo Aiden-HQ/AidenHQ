@@ -57,17 +57,22 @@ test("the facts decide first: a task closed on a run that did not finish is unme
   expect(await tool(x, "grading_line", { task: n1 })).toEqual({ ok: expect.objectContaining({ verdict: "unmet", reason: "The agent's last run on it did not finish: stopped for making no progress" }) });
   // A finished run that reported: the grader's routine gets it to judge.
   x.bodies.set(worker, async () => ({ reply: "Deployed and checked.", close: "done" }));
+  // A routine's own run is not graded, however it ended.
+  const routine = await x.task(worker, { title: "Hourly check", by: { kind: "schedule", schedule: randomUUID() } });
+  await x.settled(routine);
   const done = await x.task(worker, { title: "Deploy" });
   await x.settled(done);
   const n2 = await numberOf(x, done);
+  const n3 = await numberOf(x, routine);
   await until("the grader's input", async () => (await graderInputs(x)).some((b) => b.body?.number === n2));
+  expect((await graderInputs(x)).some((b) => b.body?.number === n3)).toBe(false);
   expect((await graderInputs(x)).some((b) => b.body?.number === n1)).toBe(false);
   // A run that closed silently left no report: nothing to read, so nobody grades it.
   x.bodies.set(worker, async () => ({ close: "done" }));
   const silent = await x.task(worker, { title: "Tidy" });
   await x.settled(silent);
   const [ev] = await x.q("select body from events.log where kind = 'task.done' and task_id = $1", [silent]);
-  expect(ev?.body).toEqual({ number: await numberOf(x, silent), data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] });
+  expect(ev?.body).toEqual({ number: await numberOf(x, silent), data: { scheduled: false, holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] });
 });
 
 test("a reported task closed while a later run is active is graded on the finished run", async () => {

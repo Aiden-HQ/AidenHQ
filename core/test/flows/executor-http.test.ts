@@ -8,8 +8,8 @@ import { generateVAPIDKeys } from "web-push";
 import { WriteId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
-import type { AttemptCtx } from "../../src/work/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
+import { writing } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
@@ -191,8 +191,6 @@ async function setup() {
   return { w: h, v: vendor, agent };
 }
 
-// An agent woken to settle a write its checks could not confirm only looks: it never makes the call again.
-const writing = (f: (a: AttemptCtx) => Promise<object>) => async (a: AttemptCtx) => (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "write.unresolved") ? {} : f(a));
 async function call(w: HostWorld, agent: AgentId, c: { connection: string; tool: string; args: unknown }): Promise<{ result: ToolResult; task: TaskId }> {
   let result: ToolResult | undefined;
   w.bodies.set(agent, writing(async (a) => ((result = await a.tool(c.tool, c)), {})));

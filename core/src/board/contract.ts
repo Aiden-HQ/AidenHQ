@@ -134,7 +134,6 @@ export const TaskEdit = z.object({
 const TaskOrder = z.object({ ids: z.array(z.uuid()).min(1).max(1000), move: z.object({ task: z.uuid(), bucket: Bucket, planOn: z.iso.date().nullable().optional(), since: z.iso.date().nullable().optional() }).optional() });
 /** What a `move` replaced (the web's Undo is one more plan with it), or null without one. */
 export const Ordered = z.object({ undo: Planned.shape.undo.nullable() });
-const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home ---
 
@@ -338,7 +337,6 @@ export const IssueView = Card.extend({
   /** On the lead agent's chat: a module's questions to the owner, the open ones and those that ended within the hour, oldest first. */
   questions: z.array(OwnerQuestion).optional(),
   attempts: z.array(AttemptRow),
-  mergedInto: TaskRef.nullable(),
   /** An owner chat: the agent it is with, and whether it is the one channels land in. */
   chat: z.object({ agent: z.object({ key: z.string(), name: z.string() }), standing: z.boolean() }).nullable(),
   /** The side chat about this task, and (on a side chat) the task it is about. */
@@ -879,22 +877,6 @@ export const RunTrace = z.object({
   ledger: z.array(z.object({ at: At, step: z.string(), model: z.string().nullable(), input: z.number(), cached: z.number(), output: z.number(), usd: z.number(), status: z.string() })),
 });
 export type RunTrace = z.infer<typeof RunTrace>;
-
-// --- Sources (why didn't it arrive, resync, replay) ---
-export const WhyHit = z.object({
-  outcome: z.string(),
-  at: At,
-  scope: z.string().nullable(),
-  subscription: Id.nullable(),
-  /** A poisoned or skipped event's position: Replay re-delivers it. */
-  position: z.string().nullable(),
-  detail: z.string().nullable(),
-  resolved: z.boolean(),
-});
-export type WhyHit = z.infer<typeof WhyHit>;
-const WhyInput = z.object({ q: z.string().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30) });
-export const Why = z.object({ hits: z.array(WhyHit) });
-export const Replay = z.object({ position: z.string().regex(/^\d{1,18}$/) });
 
 // --- Settings ---
 export const RevisionRow = z.object({
@@ -1594,7 +1576,6 @@ export const ROUTES = {
   "POST /api/tasks/:id/plan": { auth: "session", input: TaskPlan, output: Planned },
   "POST /api/tasks/:id/edit": { auth: "session", input: TaskEdit, output: Ok },
   "POST /api/board/order": { auth: "session", input: TaskOrder, output: Ordered },
-  "POST /api/tasks/:id/merge": { auth: "session", input: TaskMerge, output: Ok },
   "POST /api/tasks/:id/read": { auth: "session", input: NoInput, output: Ok },
   "POST /api/tasks/:id/retry": { auth: "session", input: NoInput, output: Ok },
   "POST /api/tasks/:id/stop": { auth: "session", input: StopRun, output: Stopped },
@@ -1642,10 +1623,8 @@ export const ROUTES = {
   "GET /api/costs/top": { auth: "session", input: CostsTopQuery, output: CostTop },
   "GET /api/flow": { auth: "session", input: FlowQuery, output: Flow },
   "GET /api/attempts/:id": { auth: "session", input: NoInput, output: RunTrace },
-  "GET /api/why": { auth: "session", input: WhyInput, output: Why },
-  "POST /api/sources/:source/:account/:scope/resync": { auth: "session", input: NoInput, output: Ok },
   "POST /api/subscriptions/:id/resync": { auth: "session", input: NoInput, output: Ok },
-  "POST /api/subscriptions/:id/replay": { auth: "session", input: Replay, output: Ok },
+  "POST /api/sources/:source/:account/:scope/resync": { auth: "session", input: NoInput, output: Ok },
 
   // Settings and updates
   "GET /api/settings": { auth: "session", input: SettingsScope, output: SettingsRead },
