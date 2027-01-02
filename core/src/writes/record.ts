@@ -548,8 +548,10 @@ export function createWrites(d: WriteDeps) {
     return Boolean(rowCount);
   }
 
+  const UNANSWERED = refuse("in_flight", "this same call was already made and may have gone out, so it is not sent again: read its target to see whether it landed");
   // The same call of this generation still `sending`: the box lost its answer (the kernel died mid-send) and asks again under a new
-  // request. It may have gone out, so nothing is sent: asked before any check of the leg, so a routed call never goes on to its other one.
+  // request. It may have gone out, so nothing is sent: asked before any check of the leg, so a routed call never goes on to its other
+  // one, and again where the write is recorded, for two requests that overlap.
   async function unanswered(tx: Tx, ws: WorkspaceId, op: { item: string; epoch: string; call: string }): Promise<boolean> {
     const { rowCount } = await tx.query(
       `select 1 from core.work_items i join core.write_ops o on o.workspace_id = i.workspace_id and o.item = i.id and o.epoch = i.exec_gen || ':' || $3
@@ -564,10 +566,12 @@ export function createWrites(d: WriteDeps) {
     if (!op) return record(tx, ws, owner, key, r, rules);
     // The item's execution generation (a recovered execution keeps the item and advances it) joins the box's own generation: either moving is a new epoch.
     const gen = z.coerce.number().parse((await tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [ws, op.item])).rows[0]?.exec_gen ?? 0);
+    const asked = op;
     op = { ...op, epoch: `${gen}:${op.epoch}` };
     const seen = await tx.query("select o.write_id, o.prepared as digest from core.write_ops o where o.workspace_id = $1 and o.step_key = $2", [ws, key]);
     // A retried step is its write; a request that now prepares differently (another default account) is refused, as record() refuses it.
     if (seen.rows[0]) return seen.rows[0].digest === r.digest ? { kind: "write", id: WriteId.parse(seen.rows[0].write_id) } : refuse("conflict", "this step already recorded a different write");
+    if (await unanswered(tx, ws, asked)) return UNANSWERED;
     const n = z.coerce.number().parse((await tx.query("select count(*) + 1 as n from core.write_ops where workspace_id = $1 and item = $2 and epoch = $3 and digest = $4", [ws, op.item, op.epoch, op.call])).rows[0]?.n);
     const prior = await tx.query(
       `select o.write_id, w.digest, w.state from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
@@ -758,7 +762,7 @@ export function createWrites(d: WriteDeps) {
     const first = (name: string, call: ToolCall & { epoch?: string; reuse?: true; pin?: string; op?: string }) =>
       a.step(name, async (): Promise<First> => {
         const raw = call.epoch === undefined ? undefined : { item: a.item, epoch: call.epoch, call: createHash("sha256").update(canonicalJson({ connection: call.connection, tool: call.tool, args: call.args })).digest("hex") };
-        if (raw && (await store.tx((tx) => unanswered(tx, ref.ws, raw)))) return refuse("in_flight", "this same call was already made and may have gone out, so it is not sent again: read its target to see whether it landed");
+        if (raw && (await store.tx((tx) => unanswered(tx, ref.ws, raw)))) return UNANSWERED;
         if (call.reuse && raw && !(await store.tx((tx) => madeBefore(tx, ref.ws, key(call.op ?? name), raw)))) return refuse("not_recorded", "no earlier epoch of this work made this call");
         const keyed = { ...call, effect: key(call.op ?? name), ...(call.gatedReply ? { gated: true } : {}) };
         const v = await store.tx(async (tx) => (await lockTask(tx, ref.ws, ref.task), d.authorize(tx, ref, keyed)));

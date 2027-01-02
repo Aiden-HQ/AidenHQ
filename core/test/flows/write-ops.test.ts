@@ -17,7 +17,14 @@ const account: { now?: string | null | undefined } = {};
 // The vendor's prepare binds the account a call names, as a signed-in connection's does.
 // `signedOut.now`: a connection that lost its sign-in, refused before anything is recorded as the module host refuses it.
 const signedOut: { now?: string | undefined } = {};
-const tools: ToolPorts = { prepare: async (_ref, c) => (c.connection === signedOut.now ? { kind: "refused", code: "not_connected", why: `${c.connection} is not connected` } : { args: c.args, ...(c.account ? { account: c.account } : {}) }), read: async () => ({ kind: "refused", code: "not_wired", why: "no reads here" }) };
+// `preparing.hold`: what the next prepare waits for, so another call overtakes it.
+const preparing: { hold?: (() => Promise<unknown>) | undefined } = {};
+const tools: ToolPorts = { prepare: async (_ref, c) => {
+  const hold = preparing.hold;
+  preparing.hold = undefined;
+  await hold?.();
+  return c.connection === signedOut.now ? { kind: "refused", code: "not_connected", why: `${c.connection} is not connected` } : { args: c.args, ...(c.account ? { account: c.account } : {}) };
+}, read: async () => ({ kind: "refused", code: "not_wired", why: "no reads here" }) };
 const fresh = sharedWorld(() => world({ executor, tools, accountOf: async (c) => (c === "owner" ? account.now : undefined) }));
 
 async function rig(name: string, calls: { step: string; epoch: string; text: string }[]) {
@@ -91,6 +98,35 @@ test("a call asked again in the same generation while its first send never answe
   expect(results).toMatchObject([{ kind: "refused", code: "in_flight" }, { kind: "ok" }, { kind: "ok" }]);
   expect(vendor.calls).toHaveLength(2);
   expect(await rows(w, task)).toEqual([{ state: "delivered" }, { state: "delivered" }]);
+});
+
+test("two requests of one call that overlap are one send: the later to be recorded finds the other at the vendor", async () => {
+  const w = await fresh();
+  vendor.calls = [];
+  const agent = await w.agent("ops-overlap");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
+  const results: ToolResult[] = [];
+  const held = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<Answer>();
+  vendor.answer = () => answer.promise;
+  const call = { connection: "chat", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: "box:1" };
+  w.bodies.set(agent, async (a) => {
+    const overtaken = Promise.withResolvers<void>();
+    preparing.hold = () => (held.resolve(), overtaken.promise);
+    const later = a.tool("mcp:box:1:r1", call);
+    await held.promise;
+    const sending = a.tool("mcp:box:1:r2", call);
+    await until("the overtaking send to reach the vendor", async () => vendor.calls.length);
+    overtaken.resolve();
+    // Sent too, it would answer with this; refused, it answers without the vendor.
+    setTimeout(() => answer.resolve(delivered), 300);
+    results.push(await later, await sending);
+    return {};
+  });
+  await w.settled(await w.task(agent));
+  expect(results).toMatchObject([{ kind: "refused", code: "in_flight" }, { kind: "ok" }]);
+  expect(vendor.calls).toHaveLength(1);
 });
 
 test("a recovered execution of the item (its execution generation advanced) re-issuing a call is the write already made", async () => {
