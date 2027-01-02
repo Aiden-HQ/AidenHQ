@@ -130,7 +130,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   };
   // Each borrower's name, address, tenant and declared hosts; undefined when the lender has none. An official module's borrowers
   // ship in the release that makes this check, so its update never asks for a new sign-in: only one whose address or headers a
-  // setting can move counts (`all`: every one, as the folded shape held them).
+  // setting can move counts (`all`: every one, as a sign-in saved before this holds them).
   const movable = (c: Connection | undefined) => hasSettingRef(JSON.stringify([c?.transport, c?.hosts]));
   const borrowerTuples = (connection: string, all = false) => {
     const shipped = (n: string) => connOf(n)?.module.tier === "official" && !movable(connOf(n)?.module.manifest.connections?.[n]);
@@ -139,9 +139,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   };
   // What the borrowing connections add to the lender's destination: their names, addresses, tenant headers and declared
   // hosts. A credentialed read may go to any declared host, so a borrower that moved or widened needs a new sign-in.
-  const borrowerFingerprint = (connection: string): string | undefined => {
+  const borrowerFingerprint = (connection: string, all = false): string | undefined => {
     const own = destination(connection);
-    const where = borrowerTuples(connection);
+    const where = borrowerTuples(connection, all);
     if (!where || !own.endpoint) return undefined;
     return createHash("sha256").update(JSON.stringify(where)).digest("hex");
   };
@@ -173,7 +173,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     if (auth.kind !== "none" && auth.kind !== "pairing" && auth.kind !== "oauth" && tooShort(t.access_token)) return "miss";
     if (t.endpoint !== own.endpoint || t.resource !== own.resource || t.auth !== own.auth || appChanged(connection, t)) return "miss";
     const want = borrowerFingerprint(connection);
-    if (t.tenant === own.tenant && (want === undefined || t.borrowers === want)) return "bound";
+    if (t.tenant === own.tenant && (want === undefined || t.borrowers === want || t.borrowers === borrowerFingerprint(connection, true))) return "bound";
     if (t.borrowers !== undefined) return "miss";
     // A folded tenant names the same destination when its hash still matches; the read restamps it in the current shape.
     const was = folded(connection);
@@ -467,7 +467,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (got === "missing") return { local: true };
       const cred = credentialOf(connection, b.account, got);
       const sent = kind === "path_token" ? { headers: {}, account: b.account, value: cred.value } : sentOf(b.connection, cred);
-      return sent ? { sent, ...(got.access_token === b.rejected ? { same: true as const } : {}) } : { local: true };
+      return sent ? { sent, ...(got.access_token === b.rejected && !got.refresh_token ? { same: true as const } : {}) } : { local: true };
     },
     async pathToken(b) {
       const cred = await get(b.connection, b.account);

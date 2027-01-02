@@ -464,10 +464,9 @@ export async function runKernel(env: Env): Promise<void> {
       // A key the install was given (seeded, or imported into the vault) that nothing has checked yet: checked here, so
       // the team starts on it without anyone pressing Test.
       const worked = async () => (await core.store.pool.query(`select ${modelHasWorked("$1::uuid")} as worked`, [ws])).rows[0]?.worked === true;
-      // A check that fails (the provider not answering) is made again until a model works; from then on, the chosen provider's while
-      // its saved login reads refused or failing.
+      // A check that fails (the provider not answering) is made again until a model works.
       const checkKey = async () => {
-        if (await worked()) return provider(core.store).recheck(ws, chosen().provider);
+        if (await worked()) return clearInterval(keyRecheck);
         if (keyed && vault.get(keyed.secret)) await provider(core.store).test(ws, "openrouter");
       };
       const failed = (err: unknown) => log("the saved model key could not be checked", { err });
@@ -539,11 +538,13 @@ export async function runKernel(env: Env): Promise<void> {
       // Its probes run beside the pass, a few at a time with a deadline each: one slow vendor never holds the sign-in and
       // refused-module work of the next minute, nor another vendor's recovery.
       const rechecking = singleFlight((skip: Set<string>) => host.signin.recheckProblems({ skip }));
+      const providerCheck = singleFlight(() => provider(core.store).recheck(ws, chosen().provider, Date.now()));
       const checks = singleFlight(async () => {
         const checked = new Set<string>();
         if (outages.length || retryAll) await resume(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a saved sign-in failed", err));
         await host.signin.attestAdapters({ checked }).catch((err: unknown) => kernelLog("error", "kernel", "asking the adapters whether they are signed in failed", err));
         void rechecking.run(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a connection's problem failed", err));
+        void providerCheck.run().catch((err: unknown) => kernelLog("error", "kernel", "re-checking the model provider's sign-in failed", err));
         // A vendor that has not answered for a day reaches the owner, once per outage.
         await host.signin.reportOutages({ now: Date.now() }).catch((err: unknown) => kernelLog("error", "kernel", "telling the owner of a vendor outage failed", err));
         // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.

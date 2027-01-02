@@ -257,12 +257,14 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     return outage ? c.transport.kind === "http" : auth.kind !== "none" && auth.kind !== "credential";
   };
   // An HTTP connection with no probe of its own, read as its vendor not answering: any answer from its address, whatever it says, ends
-  // that. Sent without the credential, so it proves nothing else.
-  const backUp = async ({ name, decl, endpoint, timeoutMs }: ResolvedConnection, b: Bounds): Promise<boolean> => {
+  // that outage and nothing else, since it is sent without the credential.
+  const backUp = async ({ name, decl, endpoint, timeoutMs }: ResolvedConnection, b: Bounds & { observedAt: number }): Promise<boolean> => {
     if (decl.transport.kind !== "http" || decl.health || !endpoint || !URL.canParse(endpoint)) return false;
     if (!(await d.store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and outage_since is not null", [d.ws, name])).rowCount) return false;
     const r = await d.net.request(new URL(endpoint), { method: "HEAD", headers: {}, timeoutMs: b.timeoutMs ?? timeoutMs, maxBytes: 1024, ...(b.signal ? { signal: b.signal } : {}) }).catch(() => undefined);
-    return r !== undefined && healthOf(r.status) !== "unavailable";
+    if (r === undefined || healthOf(r.status) === "unavailable") return false;
+    await d.creds.observe(name, "ok", b.observedAt, "it answered");
+    return (await d.store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected'", [d.ws, name])).rowCount === 1;
   };
 
   const startDevice = async (t: Target, account: string, groups?: string[]): Promise<StartResult | Refusal> => {
@@ -533,8 +535,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const bounds = { ...o.bounds, observedAt: probeAt };
     const probed = c.health ? await d.probe(connection, c.health.tool, c.health.args ?? {}, { ...bounds, probe: true }) : undefined;
     const pinged = c.health ? undefined : c.transport.kind === "mcp" && d.ping ? await d.ping(connection, bounds) : undefined;
-    const reached = !probed && !pinged && (await backUp(r, bounds));
-    const answered = probed ? probed.kind === "ok" || (probed.kind === "failed" && probed.answered) : pinged === "ok" || reached;
+    if (!probed && !pinged && (await backUp(r, bounds))) return { ok: true };
+    const answered = probed ? probed.kind === "ok" || (probed.kind === "failed" && probed.answered) : pinged === "ok";
     // A bounded check cut off at its deadline has no answer: retry it rather than read the cut-off as the vendor's failure.
     if (!answered && (o.bounds?.signal?.aborted === true || (o.bounds?.timeoutMs !== undefined && Date.now() - probeAt >= o.bounds.timeoutMs))) {
       return { ok: false, problem: `${connection} did not answer within the check's deadline`, fix: RETRYING, waiting: true };
@@ -568,7 +570,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not working`, fix: "its module clears this when it works again" };
       }
     }
-    await d.creds.setStatus(connection, "connected", undefined, { observedAt: probeAt, keepOutages: true, ...only, ...(reached ? { selfOnly: true as const } : {}) });
+    await d.creds.setStatus(connection, "connected", undefined, { observedAt: probeAt, keepOutages: true, ...only });
     return { ok: true };
   };
   // One check within `timeoutMs`: the probe gets the deadline and an abort at it.
@@ -874,7 +876,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const signedOut = new Set(rows.flatMap((r) => (r.signed_out === true ? [z.string().parse(r.name)] : [])));
       const due = rows.flatMap((r) => {
         const name = z.string().parse(r.name);
-        if (o.skip?.has(name) || !provable(name, r.outage === true) || (backoff.get(name)?.next ?? 0) > now) return [];
+        // A sign-in no probe can prove again waits for the owner.
+        const unproven = signedOut.has(name) && !d.registry.connection(name)?.decl.health && d.registry.connection(name)?.transport !== "mcp";
+        if (o.skip?.has(name) || unproven || !provable(name, r.outage === true) || (backoff.get(name)?.next ?? 0) > now) return [];
         return [name];
       });
       // A few at a time, each held to its own deadline: one vendor that hangs never holds up another's recovery.

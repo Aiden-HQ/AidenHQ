@@ -307,13 +307,22 @@ test("a module that loads again gives back the sign-ins it holds: a refused modu
   await s.connect("sgn-lend");
   const marks = () => s.w.q("select name, status, connected_at, last_ok_at from core.connections where workspace_id = $1 and name = any($2) order by name", [s.w.ws, ["sgn-lend", "sgn-use"]]);
   const before = await marks();
-  await s.w.q("update core.connections set status = 'problem', problem = 'module refused: its worker did not answer' where workspace_id = $1 and name = any($2)", [s.w.ws, ["sgn-dyn", "sgn-lend", "sgn-use"]]);
-  const module = s.w.host.registry.modules.get("sgnvendor")!;
-  expect(await s.w.host.publish({ ...module, digest: "fixed" })).toEqual({ ok: true });
   expect(before.map((r) => r.status)).toEqual(["connected", "connected"]);
-  expect(await marks()).toEqual(before);
-  // One never signed in to still is not.
+  const manifest = join(s.w.host.registry.modules.get("sgnvendor")?.dir ?? "", "manifest.yaml");
+  const good = readFileSync(manifest, "utf8");
+  writeFileSync(manifest, good.replace("version: 1.0.0", "version: not-a-version"));
+  await (await s.w.restart()).close();
+  expect(await s.status("sgn-lend")).toMatchObject({ status: "problem", problem: expect.stringContaining("module refused") });
+  // One never signed in to keeps saying so.
   expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
-  const [event] = await s.w.q("select body from events.log where kind = 'connection.status' and body->>'connection' = 'sgn-dyn' order by position desc limit 1");
-  expect(event?.["body"]).toMatchObject({ status: "needs_connect", from: "problem", reason: null });
+  writeFileSync(manifest, good);
+  const again = await s.w.restart();
+  try {
+    expect(await marks()).toEqual(before);
+    expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
+    const [event] = await s.w.q("select body from events.log where kind = 'connection.status' and body->>'connection' = 'sgn-lend' order by position desc limit 1");
+    expect(event?.["body"]).toMatchObject({ status: "connected", from: "problem", reason: null });
+  } finally {
+    await again.close();
+  }
 });

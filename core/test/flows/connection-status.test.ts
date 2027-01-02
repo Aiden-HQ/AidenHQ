@@ -704,7 +704,7 @@ describe("model provider sign-in", () => {
     expect((await providerView(c, "openrouter"))?.view.state).toBe("needs_reconnect");
     // The key the vendor refused once and takes again is back with nobody pressing Test.
     answer = true;
-    await p.signin({ keys: { openrouter: { secret: "openrouter_key", check: async () => answer } } })(c.w.core.store).recheck(c.w.ws, "openrouter");
+    await p.signin({ keys: { openrouter: { secret: "openrouter_key", check: async () => answer } } })(c.w.core.store).recheck(c.w.ws, "openrouter", Date.now());
     expect((await providerView(c, "openrouter"))?.view.state).toBe("connected");
   });
 

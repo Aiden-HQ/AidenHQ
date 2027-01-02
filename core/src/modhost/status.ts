@@ -136,9 +136,9 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   return { changed };
 }
 
-/** Every connection of one module reports the same status (a refused or hanging module). All its rows are locked before the first event, so a single report racing it never waits on the event head while holding one. */
+/** A refused module's connections report its problem; one that needs connecting keeps that state, which the refusal says nothing of. All its rows are locked before the first event, so a single report racing it never waits on the event head while holding one. */
 export async function reportModuleStatus(tx: Tx, ws: WorkspaceId, module: string, s: StatusReport): Promise<void> {
-  const { rows } = await tx.query(`select name from core.connections where workspace_id = $1 and module = $2 order by name collate "C" for update`, [ws, module]);
+  const { rows } = await tx.query(`select name from core.connections where workspace_id = $1 and module = $2 and status <> 'needs_connect' order by name collate "C" for update`, [ws, module]);
   for (const r of rows) await reportStatus(tx, ws, z.string().parse(r.name), s);
 }
 
