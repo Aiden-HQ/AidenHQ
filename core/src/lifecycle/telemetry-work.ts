@@ -8,7 +8,7 @@ import { z } from "zod";
 import { NOT_A_DEFECT, OPEN_TASK, OWNER_AUTHOR_SQL, PARKED } from "../kinds/index.ts";
 import { AGE_BUCKETS, NoticeCause, NoticeKind, NoticeState, OwnerChannel, RoutineSkip, WAIT_BUCKETS } from "../kinds/telemetry.ts";
 import type { Tx } from "../store/index.ts";
-import { blockedCycles, episodeKey, unarmedSql } from "../work/index.ts";
+import { blockedCycles, episodeKey, UNARMED_EVENT, unarmedSql } from "../work/index.ts";
 
 type Db = Pick<Tx, "query">;
 type Channel = z.infer<typeof OwnerChannel>;
@@ -313,15 +313,16 @@ const NO_STOP = [...NOT_A_DEFECT, "stopped", "retry_later"];
 /**
  * The work whose run failed and that ended this day, by who got it going again. One work item is one piece of work however often it
  * runs, so its first failure to its end is one stop. A person's: the owner pressed Retry, wrote on it once it had stopped for good
- * (its `episode` claim: work that resumes by itself never waited for the words), or closed or stopped it. Anything else ended by
- * itself: a resume, an automatic retry, an agent's retry or close.
+ * (an `episode` claim, or the filing module told: work that resumes by itself never waited for the words), or closed or stopped it.
+ * Anything else ended by itself: a resume, an automatic retry, an agent's retry or close.
  */
 async function stops(db: Db, c: Ctx, w: Window) {
   const found = await rows(
     db,
     `select extract(epoch from wi.ended_at - f.since)::float8 as s,
        exists (select 1 from events.log l where l.workspace_id = $1 and l.task_id = f.task_id and l.source = 'core' and l.kind = 'attempt.retry' and l.at >= f.since and l.at <= wi.ended_at and ${OWNER_AUTHOR_SQL("l.actor")}) as retried,
-       exists (select 1 from core.effects e where e.workspace_id = $1 and e.effect_key = '${episodeKey("")}' || wi.id)
+       (exists (select 1 from core.effects e where e.workspace_id = $1 and e.effect_key = '${episodeKey("")}' || wi.id)
+         or exists (select 1 from events.log l where l.workspace_id = $1 and l.task_id = f.task_id and l.source = 'core' and l.kind = '${UNARMED_EVENT}' and l.body->>'item' = wi.id and l.body->>'why' = 'parked'))
          and exists (select 1 from core.inputs n where n.workspace_id = $1 and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev and n.at >= f.since and ${OWNER_AUTHOR_SQL("n.sender")}) as continued,
        wi.state = 'abandoned' and coalesce((select ${OWNER_AUTHOR_SQL("l.actor")} from events.log l where l.workspace_id = $1 and l.task_id = f.task_id and l.source = 'core'
          and l.kind in ('task.done', 'task.cancelled', 'task.assigned', 'attempt.stopped') and l.at >= f.since and l.at <= wi.ended_at + interval '1 second' order by l.position desc limit 1), false) as closed
@@ -362,7 +363,9 @@ async function snapshot(db: Db, c: Ctx) {
   const zeroed = N.parse(
     (await rows(db, "select count(*) as n from core.spend where workspace_id = $1 and status = 'settled' and at > $2 and (tokens->>'reconciled_at')::timestamptz > $3", [c.ws, new Date(Math.max(c.now - 60 * DAY_MS, cut.getTime())), new Date(c.now - 7 * DAY_MS)]))[0]?.n ?? 0,
   );
-  const stopped = N.parse((await rows(db, `select count(distinct p.task_id) as n from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id where p.workspace_id = $1 and ${PARKED("p")} and ${OPEN_TASK("t")} and t.merged_into is null`, [c.ws]))[0]?.n ?? 0);
+  const stopped = N.parse((await rows(db, `select count(distinct p.task_id) as n from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
+     where p.workspace_id = $1 and ${PARKED("p")} and ${OPEN_TASK("t")} and t.merged_into is null
+       and exists (select 1 from core.attempts a where a.workspace_id = p.workspace_id and a.task_id = p.task_id and a.work_item = p.item and a.state = 'failed' and a.ended_at >= $2 and coalesce(a.outcome->>'code', 'failed') <> all($3::text[]))`, [c.ws, cut, NO_STOP]))[0]?.n ?? 0);
   return {
     stopped,
     stranded: { open: stranded.length, age: ages(stranded), cycles: blockedCycles(edges).length },

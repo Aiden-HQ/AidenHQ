@@ -590,6 +590,9 @@ describe("the host API", () => {
     expect((await h.tx((w) => fleetStatus(w.tx, w.ws, new Date()))).degraded_modules.items[0]).toMatchObject({ connection: "probe-vendor", owner_action: "reinstall" });
     await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "failing again" } }]));
     expect(await healthFacts()).toEqual([{}]);
+    // The app that needed the owner works again, though the module still fails: what product telemetry reads, once each way.
+    const app = (await h.q("select body from events.log where kind = 'connection.status' and body->>'scope' = 'app' order by position")).map((r) => r.body);
+    expect(app).toEqual([expect.objectContaining({ connection: "probe-vendor", module: "probe", open: true, reason: "unauthorized" }), expect.objectContaining({ connection: "probe-vendor", open: false })]);
     // It is also the module's own incident: one task while it stays degraded, whoever is there to take it.
     const tasks = () => h.q("select t.status from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'incident:probe|health'");
     expect(await tasks()).toEqual([{ status: "open" }]);

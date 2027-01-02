@@ -55,11 +55,12 @@ producers (the updater, the kernel, or both).
     for a refusal. Waiting for the night window is not a block.
 - **Connections** (`connection.transition`): what moved (`scope`: the connection, one of its `account`s, an agent's own `app`, or a
   `need` such as an organization's sign-on), from what to what, and why as a code. The end of an outage also says:
-  - `by`: a `person` who signed in, or `itself` (a refresh, a retry, a check), as the action recorded it. A need's end does not say.
+  - `by`: a `person` who signed in, or `itself` (a refresh, a retry, a check), as the action recorded it. Absent for
+    a need, and for an app mended at the vendor: nothing here saw who did it.
   - `signin`: `first` or `again`, on every sign-in a person finished. One from `connected` replaced a sign-in that still worked.
   - `cause`: why it was down. `release_changed`, `scopes_added`, `app_outdated`, `module_refused` and `module_down` are AidenHQ's doing, not the
     vendor's or the person's.
-  - `down_s`: how long it was down; unknown for an account or a need.
+  - `down_s`: how long it was down.
 - **Runs, model calls, tool calls and setup** (`core/src/lifecycle/telemetry-runs.ts`, on the page with the daily counts): per
   closed UTC hour (sent two hours after it closes, so model calls are settled and priced; the last 48 hours at most),
   `run.hourly` by agent role, harness, provider, model, end code and failure `cause` (`runCause`: from the end code and the model gateway's last call for the attempt, never from text: `model_auth`, `model_credit`, `model_rate`, `model_error`, `model_output`, `spend_limit`, `box_start`, `tools_unreachable`, `stalled`, `timeout`, `harness_exit`, `other`; null for a run that finished); `model.hourly`, the spend ledger's one rollup (calls, tokens, cached tokens, cost) by agent role, provider, model,

@@ -227,19 +227,25 @@ test("work whose run failed ends by itself or by a person, from who acted; one s
   const said = await work(5, [["10:00", "no_reply"], ["13:00", "done"]], { at: "13:00", as: "done" }, 2);
   await told(said.item);
   await words(said.task, "12:50");
+  // Told to the filing module, whose claim the next run released.
+  const filed = await work(10, [["10:00", "no_reply"], ["13:00", "done"]], { at: "13:00", as: "done" }, 2);
+  await log(w, { kind: "task.unarmed", at: at("10:00"), task: filed.task, body: { item: filed.item, why: "parked" } });
+  await words(filed.task, "12:50");
   const closed = await work(6, [["10:00", "timeout"]], { at: "13:00", as: "abandoned" });
   await log(w, { kind: "task.cancelled", at: at("13:00"), task: closed.task, actor: w.owner });
   // Not stops: the owner's own limit, and work that never failed.
   await work(7, [["10:00", "spend_limit"], ["10:20", "done"]], { at: "10:20", as: "done" });
   await work(8, [["10:20", "done"]], { at: "10:20", as: "done" });
-  // Still stopped: open.
-  const open = await work(9, [["10:00", "error"]], null);
-  await w.q("update core.pending set item = $3, failed_rev = revision, live_run = null where workspace_id = $1 and task_id = $2", [w.ws, open.task, open.item]);
+  // Still stopped: open. One at the owner's limit is not.
+  for (const [n, code] of [[9, "error"], [11, "spend_limit"]] as const) {
+    const left = await work(n, [["10:00", code]], null);
+    await w.q("update core.pending set item = $3, failed_rev = revision, live_run = null where workspace_id = $1 and task_id = $2", [w.ws, left.task, left.item]);
+  }
 
   const x = exporter(w);
   await x.run();
   const stops = one(x.events(), "work.daily")?.stops;
   // 20 minutes: the 30-minute bucket; 3 hours: the 4-hour one.
-  expect(stops).toEqual({ itself: { n: 3, s: [0, 0, 0, 3, 0, 0, 0, 0, 0] }, person: { n: 3, s: [0, 0, 0, 0, 0, 3, 0, 0, 0] }, retried: 1, continued: 1, open: 1 });
+  expect(stops).toEqual({ itself: { n: 3, s: [0, 0, 0, 3, 0, 0, 0, 0, 0] }, person: { n: 4, s: [0, 0, 0, 0, 0, 4, 0, 0, 0] }, retried: 1, continued: 2, open: 1 });
   for (const s of SECRETS) expect(x.bodies.join("")).not.toContain(s);
 });

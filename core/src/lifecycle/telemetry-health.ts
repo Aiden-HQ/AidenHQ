@@ -312,9 +312,10 @@ export function startHealthTelemetry(d: Deps) {
 
   async function feeds(db: Db, from: number, to: number) {
     const scopes = (await db.query(
-      `select source, count(*) filter (where state <> 'retired')::int as scopes,
-              extract(epoch from ($2::timestamptz - min(next_at) filter (where state <> 'retired' and auth is null and next_at <= $2)))::float8 as late
-       from core.source_scopes where workspace_id = $1 group by source`,
+      // Due at the scheduler's own deadline: a paused or disconnected account owes no poll.
+      `select s.source, count(*) filter (where s.state <> 'retired')::int as scopes,
+              extract(epoch from ($2::timestamptz - min(greatest(s.next_at, a.paused_until)) filter (where s.state <> 'retired' and s.auth is null and a.live and a.disconnected_at is null and greatest(s.next_at, a.paused_until) <= $2)))::float8 as late
+       from core.source_scopes s left join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account where s.workspace_id = $1 group by s.source`,
       [d.ws, new Date(to)],
     )).rows;
     const runs = (await db.query(

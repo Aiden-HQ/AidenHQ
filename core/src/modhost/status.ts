@@ -21,7 +21,7 @@ export const StatusAccount = z.object({ id: z.string(), label: z.string(), state
 type Line = z.infer<typeof StatusLine>;
 
 /** `lines`/`account` left out keep what the row holds; null clears. "Expired" is `needs_connect` once it had worked. */
-type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest observation, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are, and it orders nothing. */ keepSuccess?: true; /** Restoring a saved row after a hang: keep its original success marks instead of recording a new one. */ connectedAt?: Date | null; lastOkAt?: Date | null; /** Restoring a saved row after a hang: keep when a vendor outage began. */ outageSince?: Date; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true; /** A `problem` that is the vendor not answering: `outage_since` keeps when it began; any other report clears it. */ outage?: true; /** Signed out because the vendor refused the sign-in app (its client id or secret): kept by a later `needs_connect` report. */ appRefused?: true; /** Why it moved, when the caller knows better than the report's own flags (`reasonOf`); null: a restore, which has no cause. */ reason?: Reason | null; /** A person finished this sign-in (or chose the account it now uses). */ signin?: SigninMark; /** A need of one part, raised or cleared with these lines. */ need?: { reason: Reason; open: boolean } };
+type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest observation, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are, and it orders nothing. */ keepSuccess?: true; /** Restoring a saved row after a hang: keep its original success marks instead of recording a new one. */ connectedAt?: Date | null; lastOkAt?: Date | null; /** Restoring a saved row after a hang: keep when a vendor outage began. */ outageSince?: Date; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true; /** A `problem` that is the vendor not answering: `outage_since` keeps when it began; any other report clears it. */ outage?: true; /** Signed out because the vendor refused the sign-in app (its client id or secret): kept by a later `needs_connect` report. */ appRefused?: true; /** Why it moved, when the caller knows better than the report's own flags (`reasonOf`); null: a restore, which has no cause. */ reason?: Reason | null; /** A person finished this sign-in (or chose the account it now uses). */ signin?: SigninMark; /** A need of one part, raised or cleared with these lines. */ need?: { key: string; reason: Reason; open: boolean } };
 /**
  * A person's sign-in, for product telemetry. `again`: over an earlier one (left out, the row's own history says); `cause`: why one that still worked
  * had to be signed in again; `borrowed`: this row only sends another connection's sign-in, so the sign-in itself is counted there.
@@ -145,13 +145,22 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
 }
 
 /**
- * An agent's own app asks for its owner (`open`), or the owner gave it new tokens: the connection's status is not the app's, so only the
- * log says it, for product telemetry.
+ * An agent's own app stopped and only its owner can mend it (`down`), the owner gave it new tokens (`reentered`), or it works again
+ * (`up`, the owner's doing when they gave it tokens since): the connection's status is not the app's, so only the log says it, for
+ * product telemetry. `module`: the connection's own, so a module speaks for no other's.
  */
-export async function recordApp(tx: Tx, ws: WorkspaceId, connection: string, o: { open: true; reason: Reason } | { open: false }): Promise<void> {
-  const row = (await tx.query("select module, status from core.connections where workspace_id = $1 and name = $2", [ws, connection])).rows[0];
+export async function recordApp(tx: Tx, ws: WorkspaceId, module: string, connection: string, o: { down: Reason } | "reentered" | "up"): Promise<void> {
+  const row = (await tx.query("select status from core.connections where workspace_id = $1 and name = $2 and module = $3", [ws, connection, module])).rows[0];
   if (!row) return;
-  await append(tx, ws, { source: "connections", sourceId: `${connection}:app:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: z.string().parse(row.module), status: row.status, scope: "app", open: o.open, ...(o.open ? { reason: o.reason } : signinFields({ again: true }, true)) } });
+  const mended = async () =>
+    (await tx.query(
+      `select body ? 'by' as person from events.log where workspace_id = $1 and kind = 'connection.status' and source = 'connections' and body->>'connection' = $2 and body->>'scope' = 'app'
+       order by position desc limit 1`,
+      [ws, connection],
+    )).rows[0]?.person === true;
+  const signed = signinFields({ again: true }, true);
+  const said = o === "reentered" ? signed : o === "up" ? { open: false, ...((await mended()) ? signed : {}) } : { open: true, reason: o.down };
+  await append(tx, ws, { source: "connections", sourceId: `${connection}:app:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module, status: row.status, scope: "app", ...said } });
 }
 
 /** Every connection of one module reports the same status (a refused or hanging module). All its rows are locked before the first event, so a single report racing it never waits on the event head while holding one. */
@@ -245,7 +254,7 @@ export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, ke
   const keys = keysOf(next);
   if (need ? same(had, next.at(-1)) : !had) return { keys };
   const reason = NEED_REASON[key.slice(0, key.indexOf(":") + 1)];
-  const r = await reportStatus(tx, ws, connection, { status: was.status, ...(was.problem ? { problem: was.problem } : {}), lines: next.length ? next : null, keepSuccess: true, ...(was.last_ok_at ? { at: was.last_ok_at } : {}), ...(reason && Boolean(need) !== Boolean(had) ? { need: { reason, open: need !== null } } : {}) });
+  const r = await reportStatus(tx, ws, connection, { status: was.status, ...(was.problem ? { problem: was.problem } : {}), lines: next.length ? next : null, keepSuccess: true, ...(was.last_ok_at ? { at: was.last_ok_at } : {}), ...(reason && Boolean(need) !== Boolean(had) ? { need: { key, reason, open: need !== null } } : {}) });
   if ("kind" in r) return r;
   // Once a day at most per need, however often it comes and goes (a public repo's answer clears what a private one raised).
   // A need the owner dismissed stays on the row (the Board hides it) and never tells them again.

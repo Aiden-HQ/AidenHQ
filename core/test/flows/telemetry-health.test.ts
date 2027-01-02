@@ -286,6 +286,9 @@ test("an hour's liveness says which listeners ended and how, and which release t
   try {
     await until("the listener ended", async () => (ended && (await w.q("select 1 from core.source_accounts where lease_holder is null")).length === 1) || undefined);
     await listeners.stop();
+    // A paused account owes no poll until its pause ends.
+    await w.q("insert into core.source_accounts (workspace_id, source, account, live_since, paused_until) values ($1, 'slack', 'T-paused', now(), '2026-12-12T00:00:00Z')", [w.ws]);
+    await w.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms, next_at) values ($1, 'slack', 'T-paused', 'C4', 'starting', 'keep', 1, 60000, '2026-12-11T01:00:00Z')", [w.ws]);
     const release = "core-2026.12.14";
     const state = { running: "core-2026.12.13", running_kernel: null, previous: null, phase: "good", settled: true, capabilities: [], alerts: [], available: { release, kernel: "k", manifest_sha256: "d", upgrade: "manual", notes: [], manifest: {} }, night: null };
     const unused = async () => undefined;
@@ -294,7 +297,7 @@ test("an hour's liveness says which listeners ended and how, and which release t
     await h.tick();
     const [row] = (await w.q("select source_id, body from events.log where workspace_id = $1 and kind = $2", [w.ws, HOUR_KIND])) as { source_id: string; body: unknown }[];
     const live = hourEvents({ sourceId: row!.source_id, body: row!.body }, id).events.find((e) => e.kind === "kernel.liveness");
-    expect(Event.parse(live)).toMatchObject({ listen_ends: [{ source: "slack", reason: "worker_restarted", n: 1 }], update_blocked: { to: release, reason: "manual_upgrade" }, slept_s: 7_200, down_s: 45, feeds: [{ source: "slack", scopes: 2, poll_late_s: 600 }] });
+    expect(Event.parse(live)).toMatchObject({ listen_ends: [{ source: "slack", reason: "worker_restarted", n: 1 }], update_blocked: { to: release, reason: "manual_upgrade" }, slept_s: 7_200, down_s: 45, feeds: [{ source: "slack", scopes: 3, poll_late_s: 600 }] });
     expect(JSON.stringify(row!.body)).not.toMatch(/acme/);
   } finally {
     await h.stop();

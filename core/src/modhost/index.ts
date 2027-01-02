@@ -863,7 +863,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const reentered = async (module: string, secret: string) => {
     for (const [name, c] of Object.entries(registry.modules.get(module)?.manifest.connections ?? {})) {
       const auth = authOf(c);
-      if (auth.kind === "secret_map" && auth.secret_map === secret) await store.tx((tx) => recordApp(tx, o.ws, name, { open: false }));
+      if (auth.kind === "secret_map" && auth.secret_map === secret) await store.tx((tx) => recordApp(tx, o.ws, module, name, "reentered"));
     }
   };
   const secrets = moduleSecrets({ vault: o.vault, registry, creds, check: o.checkSecret, rebind: () => reconcileBindings("app_changed"), changed: settingsChanged, reentered });

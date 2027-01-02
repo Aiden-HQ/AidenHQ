@@ -320,8 +320,11 @@ test("how an outage ended: by itself or by a person's sign-in, why, and how long
   const before = sent().length;
   // A sign-in over one that still worked is no outage; an agent's own app and one organization's sign-on leave the connection as it is.
   await report(w, "slack", "connected", { signin: { again: true, cause: "scopes_added" } });
-  await w.core.store.tx((tx) => recordApp(tx, w.ws, "slack", { open: true, reason: "app_outdated" }));
-  await w.core.store.tx((tx) => recordApp(tx, w.ws, "slack", { open: false }));
+  await w.core.store.tx((tx) => recordApp(tx, w.ws, "slack", "slack", { down: "app_outdated" }));
+  // The owner's new tokens say who mended it; only the module's word that it works ends it. Another module speaks for no app of Slack's.
+  await w.core.store.tx((tx) => recordApp(tx, w.ws, "slack", "slack", "reentered"));
+  await w.core.store.tx((tx) => recordApp(tx, w.ws, "acme", "slack", { down: "app_outdated" }));
+  await w.core.store.tx((tx) => recordApp(tx, w.ws, "slack", "slack", "up"));
   await w.core.store.tx((tx) => reportNeed(tx, w.ws, "slack_user", "sso:acme", { label: "Acme merger", value: "authorize it" }));
   await report(w, "slack_user", "needs_connect");
   await x.pass();
@@ -331,6 +334,19 @@ test("how an outage ended: by itself or by a person's sign-in, why, and how long
     ["slack", "app", "needs_connect", "connected", null, "person", "again", "app_outdated", false],
     ["slack-user", "need", "connected", "needs_connect", "sso_required", true],
     ["slack-user", "connection", "connected", "needs_connect", "unauthorized", true],
+  ]);
+  // One account's lapse is not another account's: a sign-in of B neither ends nor explains A's.
+  const account = (body: object) =>
+    w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: `slack:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: "slack", module: "slack", status: "connected", scope: "account", ...body } }));
+  const then = sent().length;
+  await account({ account: "acme-a", expired: true, reason: "refresh_refused" });
+  await account({ account: "acme-b", expired: false, was: "connected", by: "person", signin: "again" });
+  await account({ account: "acme-a", expired: false });
+  await x.pass();
+  expect(sent().slice(then)).toEqual([
+    ["slack", "account", "connected", "needs_connect", "refresh_refused", true],
+    ["slack", "account", "connected", "connected", null, "person", "again", null, true],
+    ["slack", "account", "needs_connect", "connected", null, "itself", "refresh_refused", false],
   ]);
   expect(x.r.bodies.join("")).not.toContain("cme");
 });

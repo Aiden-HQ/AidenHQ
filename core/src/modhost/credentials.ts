@@ -263,7 +263,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       [d.ws, connection, account, expired],
     );
     if (!moved.rowCount) return false;
-    for (const r of rows) await append(tx, d.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: r.name, module: r.module, status: r.status, scope: "account", expired, reason: expired ? (why ?? "unknown") : null } });
+    for (const r of rows) await append(tx, d.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: r.name, module: r.module, status: r.status, scope: "account", account, expired, reason: expired ? (why ?? "unknown") : null } });
     return true;
   };
 
@@ -505,7 +505,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         );
         // The sign-in is the connection's when it is its default account's; another account's signed in again is that account's own.
         await setStatus(connection, "connected", tx, isDefault && by ? { signin: { ...by, ...(all.length ? { again: true } : {}), ...cause } } : {});
-        if (by && prior && !isDefault) await append(tx, d.ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: connOf(connection)?.module.name ?? "", status: "connected", scope: "account", expired: false, was: prior.expired ? "needs_connect" : "connected", by: "person", signin: "again", ...cause } });
+        if (by && prior && !isDefault) await append(tx, d.ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: connOf(connection)?.module.name ?? "", status: "connected", scope: "account", account, expired: false, was: prior.expired ? "needs_connect" : "connected", by: "person", signin: "again", ...cause } });
         // After the status: the connection rows are locked before the event head, as `reportStatus` takes them.
         for (const r of replaced) await accountEvent(tx, connection, r, false);
         await accountEvent(tx, connection, account, true);

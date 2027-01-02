@@ -74,9 +74,9 @@ const Row = z.object({
 });
 type Row = z.infer<typeof Row>;
 
-const ConnBody = z.object({ connection: z.string(), module: z.string(), status: Status, from: Status.optional(), reason: z.string().nullable().optional(), scope: z.enum(["connection", "account", "app"]).optional(), expired: z.boolean().optional(), was: Status.optional(), by: z.literal("person").optional(), signin: z.enum(["first", "again"]).optional(), cause: z.string().optional(), open: z.boolean().optional(), need: z.object({ reason: z.string(), open: z.boolean() }).optional() });
+const ConnBody = z.object({ connection: z.string(), module: z.string(), status: Status, from: Status.optional(), reason: z.string().nullable().optional(), scope: z.enum(["connection", "account", "app"]).optional(), expired: z.boolean().optional(), was: Status.optional(), by: z.literal("person").optional(), signin: z.enum(["first", "again"]).optional(), cause: z.string().optional(), open: z.boolean().optional(), account: z.string().optional(), need: z.object({ key: z.string(), reason: z.string(), open: z.boolean() }).optional() });
 type ConnBody = z.infer<typeof ConnBody>;
-/** What a logged row moved (the connection, one account, an agent's own app or one need): from what to what, why, and who did it. */
+/** What a logged row moved (the connection, one account, an agent's own app or one need): from what to what, and why. */
 type Status = z.infer<typeof Status>;
 type Move = { scope: "connection" | "account" | "app" | "need"; from: Status; to: Status; reason: Reason | null };
 function moveOf(b: ConnBody): Move | null {
@@ -84,12 +84,14 @@ function moveOf(b: ConnBody): Move | null {
   // One part asked for the owner while the connection stays as it is: said as a connection that needs connecting.
   const asks = (scope: Move["scope"], open: boolean, reason: Reason | null): Move => ({ scope, from: open ? "connected" : "needs_connect", to: open ? "needs_connect" : "connected", reason: open ? (reason ?? "unknown") : null });
   if (b.scope === "account") return { ...asks("account", b.expired === true, why), ...(b.was ? { from: b.was } : {}) };
-  if (b.scope === "app") return asks("app", b.open === true, why);
+  if (b.scope === "app") return b.open === undefined ? null : asks("app", b.open, why);
   if (b.need) return asks("need", b.need.open, isReason(b.need.reason) ? b.need.reason : null);
   // Never the Board's ingest, dismiss or skip marks, a lines-only write, or a row logged before transitions were recorded.
   if (b.from === undefined || (b.from === b.status && !b.signin)) return null;
   return { scope: "connection", from: b.from, to: b.status, reason: why };
 }
+/** Which account or need a row moved, to match an end with its start: read here only, never sent. */
+const partOf = (b: ConnBody) => b.need?.key ?? b.account ?? null;
 const ProblemBody = z.object({
   release: z.string(),
   tel: z.object({ check: z.enum(["module", "settings", "connection", "schedule", "runs"]), module: z.string(), subject: z.string().nullable(), run_end: z.enum(["failed", "harness_failed", "refused"]).nullable() }),
@@ -233,8 +235,7 @@ export function startTelemetry(d: Deps) {
    * Each recovery's outage: its downtime, from the transition that took it down (its first move out of connected since the last
    * recovery), never from the last successful probe, and its cause (the reason only a sign-in ends, when one came, else the last
    * given; the owner's own disconnect only when nothing else was wrong). Neither is known when that transition is not in the log or
-   * came before the last consent boundary (its start was never this install's to send); an account's or a need's downtime never is,
-   * since the log does not say which one moved. One read for the whole page.
+   * came before the last consent boundary (its start was never this install's to send). One read for the whole page.
    */
   async function outages(db: Db, recoveries: Logged[], cut: Date | null): Promise<Map<bigint, { down: number | null; cause: Reason | null }>> {
     const out = new Map<bigint, { down: number | null; cause: Reason | null }>();
@@ -249,7 +250,7 @@ export function startTelemetry(d: Deps) {
     )).flatMap((r) => {
       const b = ConnBody.safeParse(r.body);
       const move = b.success ? moveOf(b.data) : null;
-      return b.success && move ? [{ position: z.coerce.bigint().parse(r.position), at: z.date().parse(r.at), connection: b.data.connection, move }] : [];
+      return b.success && move ? [{ position: z.coerce.bigint().parse(r.position), at: z.date().parse(r.at), connection: b.data.connection, part: partOf(b.data), move }] : [];
     });
     for (const e of recoveries) {
       const b = ConnBody.parse(e.body);
@@ -257,7 +258,7 @@ export function startTelemetry(d: Deps) {
       let start: Date | null = null;
       let cause: Reason | null = null;
       for (const r of rows) {
-        if (r.connection !== b.connection || r.move.scope !== scope || r.position >= e.position) continue;
+        if (r.connection !== b.connection || r.move.scope !== scope || r.part !== partOf(b) || r.position >= e.position) continue;
         if (r.move.to === "connected") [start, cause] = [null, null];
         else {
           if (r.move.from === "connected") start ??= r.at;
@@ -266,7 +267,7 @@ export function startTelemetry(d: Deps) {
         }
       }
       const known = start && (!cut || start >= cut) ? start : null;
-      out.set(e.position, { down: known && (scope === "connection" || scope === "app") ? seconds(e.at.getTime() - known.getTime()) : null, cause: known ? cause : null });
+      out.set(e.position, { down: known ? seconds(e.at.getTime() - known.getTime()) : null, cause: known ? cause : null });
     }
     return out;
   }

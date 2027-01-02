@@ -97,7 +97,7 @@ const ConnectionTransition = z.strictObject({
   reason: Reason.nullable(),
   down_s: Seconds.nullable(),
   // With `to: connected`, and absent from releases before they were sent. Who ended it, as the action recorded it: a `person` who
-  // signed in, or `itself` (a refresh, a retry, a check, a module back).
+  // signed in, or `itself` (a refresh, a retry, a check, a module back); absent too when what ended it was not seen (a need, an app).
   by: z.enum(["person", "itself"]).optional(),
   // A person finished a sign-in: the connection's first, or one over an earlier one. `from: connected` is one that still worked.
   signin: z.enum(["first", "again"]).optional(),
