@@ -31,7 +31,7 @@ function world(o: { fail?: string[]; images?: Image[]; keep?: string[]; data?: s
         const img = o.images?.find((x) => x.id === argv.at(-1) && !gone.has(x.id));
         // A digest reference per repository the image is tagged in, as Docker's containerd store reports them.
         if (img && argv.some((a) => a.includes(".RepoDigests"))) return { code: 0, out: JSON.stringify({ tags: img.tags ?? [], digests: unpinned.has(img.id) ? [] : [...new Set((img.tags ?? []).map((t) => `${t.split(":")[0]}@${img.digest}`))] }), err: "" };
-        return img ? { code: 0, out: JSON.stringify({ labels: img.labels ?? null, created: img.created ?? ago(100), tagged: img.tagged ?? "0001-01-01T00:00:00Z" }), err: "" } : { code: 1, out: "", err: "no such image" };
+        return img ? { code: 0, out: JSON.stringify({ labels: img.labels ?? null, created: img.created ?? ago(100), tagged: img.tagged ?? "0001-01-01T00:00:00Z" }), err: "" } : { code: 1, out: "", err: "Error: No such image" };
       }
       if (argv.includes("rm")) {
         // Docker refuses an id with several references, used or not.

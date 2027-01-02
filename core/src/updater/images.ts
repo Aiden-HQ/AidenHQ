@@ -96,12 +96,14 @@ export async function pruneUnusedImages(run: Run, keep: ReadonlySet<string>, o: 
     // The containerd store takes a repository's tags with its digest reference; the classic one leaves them for a second round.
     for (let round = 0; round < 2; round++) {
       const read = await run(["docker", "image", "inspect", "--format", '{"tags":{{json .RepoTags}},"digests":{{json .RepoDigests}}}', id], { timeoutMs: left() });
-      // Gone after the first round: the references were all of it.
-      if (read.code !== 0) return round ? last : read;
+      // Gone after the first round: the references were all of it. Any other failure to read is no proof of that.
+      if (read.code !== 0) return round && /no such image/i.test(read.err) ? last : read;
       const refs = Refs.parse(JSON.parse(read.out.trim()));
       const digests = refs.digests ?? [];
       const pinned = new Set(digests.map(repoOf));
-      last = await run(["docker", "image", "rm", ...digests, ...(refs.tags ?? []).filter((t) => !pinned.has(repoOf(t)))], { timeoutMs: left() });
+      const names = [...digests, ...(refs.tags ?? []).filter((t) => !pinned.has(repoOf(t)))];
+      // With no name left the id is all there is.
+      last = await run(["docker", "image", "rm", ...(names.length ? names : [id])], { timeoutMs: left() });
       if (last.code !== 0) break;
     }
     return last;
