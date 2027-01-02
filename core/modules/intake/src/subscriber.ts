@@ -990,24 +990,25 @@ type AlertResult = { state: "sent" | "quiet" } | { state: "refused"; why: string
  * built): one an hour per conversation. A later message in that hour that the agent did not mark as changing the ask is
  * quiet and sends nothing; the agent judges the thread's later messages. Each alert's key names its item, so a retry of
  * one is one notice and two alerts of one conversation are two. A send the kernel refuses comes back as its reason.
+ * One somebody else is handling is news for the owner's digest, a line a conversation, and holds no later alert back.
  */
-export async function alert(q: Query, ctx: HostApi, a: { item: string; conv: string; ev: Ev; text: string; changed: boolean }): Promise<AlertResult> {
+export async function alert(q: Query, ctx: HostApi, a: { item: string; conv: string; ev: Ev; text: string; changed: boolean; handled: boolean }): Promise<AlertResult> {
   await q("select pg_advisory_xact_lock(hashtext($1))", [`intake.alert:${a.conv}`]);
   const last = (await q("select at from alerts where conv = $1", [a.conv])).rows[0];
   const at = last?.at instanceof Date ? last.at.getTime() : Date.parse(String(last?.at ?? ""));
-  if (last && !a.changed && Date.now() - at < ALERT_WINDOW_MS) {
+  if (last && !a.changed && !a.handled && Date.now() - at < ALERT_WINDOW_MS) {
     await q("delete from alert_owed where item = $1", [a.item]);
     return { state: "quiet" };
   }
   // An item id carries its connection and the source's own id and can run past a notice key's 200 characters: the key is the item's hash.
-  const key = `alert:${createHash("sha256").update(a.item).digest("hex").slice(0, 32)}`;
+  const key = `alert:${hex32(a.item)}`;
   try {
-    await ctx.notify(a.ev.url && !a.text.includes(a.ev.url) ? `${a.text} ${a.ev.url}` : a.text, { key, kind: "alert", dedupe_key: key });
+    await ctx.notify(a.ev.url && !a.text.includes(a.ev.url) ? `${a.text} ${a.ev.url}` : a.text, a.handled ? { key, kind: "info", dedupe_key: `handled:${hex32(a.conv)}` } : { key, kind: "alert", dedupe_key: key });
   } catch (e) {
     return { state: "refused", why: e instanceof Error ? e.message : String(e) };
   }
   await q("delete from alert_owed where item = $1", [a.item]);
-  await q("insert into alerts (conv, item) values ($1, $2) on conflict (conv) do update set item = excluded.item, at = now()", [a.conv, a.item]);
+  if (!a.handled) await q("insert into alerts (conv, item) values ($1, $2) on conflict (conv) do update set item = excluded.item, at = now()", [a.conv, a.item]);
   return { state: "sent" };
 }
 

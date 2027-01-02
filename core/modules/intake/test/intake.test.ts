@@ -1181,6 +1181,25 @@ test("intake_decide commits the item decision before notifying: the item is not 
   expect(await sql(h, "select item from intake.alerts where conv = 'slack:C1:1700.1'")).toEqual([{ item }]);
 }, 60_000);
 
+test("an alert someone else is handling waits for the digest, one line a conversation, and quietens no later alert", async () => {
+  h = await fresh();
+  const ev = (id: string) => ({ connection: "slack", resource: "C1", id: `C1:${id}`, kind: "message", thread: "1700.1", author: "U1", at: T0 });
+  await seedItem(h, "slack:handled", ev("handled"), "slack:C1:1700.1");
+  await seedItem(h, "slack:worse", ev("worse"), "slack:C1:1700.1");
+  const sent: { kind?: string; dedupe_key?: string }[] = [];
+  const ctx = {
+    call: { id: "tool-digest", ref: run() as never, signal: new AbortController().signal, deadline: () => Date.now() + 20_000 },
+    db: moduleDb(h, "intake"),
+    host: async () => [],
+    notify: async (_text: string, o: { kind?: string; dedupe_key?: string }) => void sent.push(o),
+    events: { append: () => Promise.reject(new Error("unexpected append")) },
+  } as unknown as HostApi;
+  await intakeTools.intake_decide({ decisions: [{ item: "slack:handled", outcome: "alert", handled: true, text: "Checkout is down, Dana is on it" }] }, ctx);
+  await intakeTools.intake_decide({ decisions: [{ item: "slack:worse", outcome: "alert", text: "Checkout is still down and Dana left: someone is needed" }] }, ctx);
+  expect(sent.map((o) => o.kind)).toEqual(["info", "alert"]);
+  expect(sent[0]?.dedupe_key).toStartWith("handled:");
+}, 60_000);
+
 test("a work pass without room leaves its queued event and asks for the next pass", async () => {
   h = await fresh();
   const e = mail("roomless");
