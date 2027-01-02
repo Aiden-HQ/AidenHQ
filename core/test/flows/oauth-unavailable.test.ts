@@ -32,6 +32,9 @@ const replies: { reply: string; cfg: Record<string, unknown>; vendor?: Parameter
   { reply: "a 401 with no error code is unavailable", cfg: { refuseWith: { status: 401 } }, out: unavailable("answered 401"), tries: 1 },
   { reply: "a 200 naming temporarily_unavailable is unavailable", cfg: { refuseWith: { status: 200, error: "temporarily_unavailable" } }, out: unavailable("answered 200 (temporarily_unavailable)"), tries: 1 },
   { reply: "a 401 invalid_client is refused, and marks the sign-in app", cfg: { refuseWith: { status: 401, error: "invalid_client" } }, out: { refused: true }, tries: 1 },
+  // The names Slack and GitHub document for the same two refusals, both answered as HTTP 200.
+  { reply: "a 200 naming invalid_refresh_token is refused", cfg: { refuseWith: { status: 200, error: "invalid_refresh_token" } }, out: { refused: true }, tries: 1 },
+  { reply: "a 200 naming incorrect_client_credentials is refused, and marks the sign-in app", cfg: { refuseWith: { status: 200, error: "incorrect_client_credentials" } }, out: { refused: true }, tries: 1 },
   // A single-use refresh token may have rotated on the attempt that 502'd, so the refusal after it is not proof of a dead grant.
   { reply: "a refusal after an ambiguous 502 reads as unavailable, never refused", cfg: { failThenRefuse: true, revoked: true }, out: unavailable("refused after a retry (invalid_grant: Token has been expired or revoked)"), tries: 2 },
   { reply: "the same with the refusal answered as HTTP 200 and an error", cfg: { failThenRefuse: true, revoked: true }, vendor: { revoked200: true }, out: unavailable("refused after a retry (invalid_grant: Token has been expired or revoked)"), tries: 2 },
@@ -54,9 +57,9 @@ test.each(replies)("$reply", async ({ cfg, vendor, out, tries }) => {
   const [row] = await s.w.q("select status, outage_since is not null as outage, app_refused, problem from core.connections where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]);
   expect(row).toMatchObject({ status: refused ? "needs_connect" : failed ? "problem" : "connected", outage: failed });
   // A refused app is the app's settings to fix, and says so; a dead grant is a plain reconnect.
-  const app = JSON.stringify(cfg).includes("invalid_client");
+  const app = /client/.test(JSON.stringify(cfg));
   expect(row).toMatchObject({ app_refused: app });
-  if (app) expect(row?.problem).toContain("refused the sign-in app (invalid_client)");
+  if (app) expect(row?.problem).toContain(`refused the sign-in app (${(cfg.refuseWith as { error: string }).error})`);
   // The status event says which kind of refusal moved it, as a literal telemetry reads: a refused app, a refused renewal, or an outage.
   const [ev] = await s.w.q("select body->>'reason' as reason from events.log where kind = 'connection.status' and body->>'connection' = 'sgn-dyn' and body->>'from' is not null order by position desc limit 1");
   if (refused || failed) expect(ev?.reason).toBe(app ? "module_refused" : refused ? "refresh_refused" : "unavailable");

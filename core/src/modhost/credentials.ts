@@ -246,11 +246,11 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // One refresh per (connection, account): one in flight in this process, and across processes the advisory lock with
   // the token read again from the database under it, so a refresh never races another or overwrites a newer sign-in.
   // `force`: the vendor answered 401 to `rejected`; a token other than it under the lock is the replacement, and otherwise it is
-  // refreshed whatever its expiry (with no refresh token, the refusal is the sign-in's end). "refused": the sign-in lapsed now;
+  // refreshed whatever its expiry (with no refresh token it comes back as it is, and a `confirmed` refusal is the sign-in's end). "refused": the sign-in lapsed now;
   // "missing": nothing usable is saved (or the kernel is held), which says nothing of the vendor.
   type Flight = StoredToken | "refused" | "missing";
   const flights = new Map<string, Promise<Flight>>();
-  const refreshOnce = async (connection: string, account: string, force?: { rejected: string }): Promise<Flight> => {
+  const refreshOnce = async (connection: string, account: string, force?: { rejected: string; confirmed?: number | undefined }): Promise<Flight> => {
     const key = flightKey(d.ws, connection, account);
     if (!force) {
       const running = flights.get(key);
@@ -273,8 +273,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         if (!force && (!t.expires_at || t.expires_at - REFRESH_AHEAD_MS > Date.now())) return t;
         // No refresh token: the access token serves until it runs out (or the vendor refuses it), then the owner connects again.
         if (!t.refresh_token) {
-          if (!force && t.expires_at && t.expires_at > Date.now()) return t;
-          await lapsed(connection, account, tx, force ? "the vendor refused its key or token (401)" : "its token ran out and it has no refresh token", { observedAt, reason: force ? "unauthorized" : "no_refresh_token", ...(force ? { refused: true as const } : {}) });
+          if (force ? force.confirmed === undefined : t.expires_at && t.expires_at > Date.now()) return t;
+          await lapsed(connection, account, tx, force ? "the vendor refused its key or token (401)" : "its token ran out and it has no refresh token", { observedAt: force?.confirmed ?? observedAt, reason: force ? "unauthorized" : "no_refresh_token", ...(force ? { refused: true as const } : {}) });
           return "refused";
         }
         let next;
@@ -395,7 +395,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (kind === "none" || kind === "pairing" || kind === "secret_map") return { local: true };
       let got: Flight;
       try {
-        got = await refreshOnce(connection, b.account, { rejected: b.rejected });
+        got = await refreshOnce(connection, b.account, { rejected: b.rejected, confirmed: b.confirmed });
       } catch (err) {
         if (err instanceof SignInUnavailable) return { outage: err.message };
         throw err;
@@ -404,7 +404,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (got === "missing") return { local: true };
       const cred = credentialOf(connection, b.account, got);
       const sent = kind === "path_token" ? { headers: {}, account: b.account, value: cred.value } : sentOf(b.connection, cred);
-      return sent ? { sent } : { local: true };
+      return sent ? { sent, ...(got.access_token === b.rejected && !got.refresh_token ? { same: true as const } : {}) } : { local: true };
     },
     async pathToken(b) {
       const cred = await get(b.connection, b.account);

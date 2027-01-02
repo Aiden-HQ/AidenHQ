@@ -35,8 +35,9 @@ References (read 2026-11-30):
 Refresh (`core/src/models/providers/chatgpt-tokens.ts`; Hermes `refresh_codex_oauth_pure`, Codex CLI `manager.rs`): POST `https://auth.openai.com/oauth/token`, form
 `grant_type=refresh_token, refresh_token, client_id`. Refresh tokens rotate and are single-use, so the existing lock (one
 in-process promise plus a lock file beside the vault) stays. Results:
-- 401, 403, `invalid_grant` or `refresh_token_reused`: the login has ended, so the provider is paused as `auth` and the owner
-  is asked to sign in again.
+- `invalid_grant`, `refresh_token_reused` or a 401 or 403 that names an error: the login has ended, so the provider is paused as
+  `auth` and the owner is asked to sign in again. A bare 401 or 403 (a proxy, a firewall page) answers `unavailable`, and the token stays.
+- An update not opened yet refreshes nothing: a rollback would bring back the single-use token it spent.
 - 429: a refresh rate limit, which is not an auth failure. It answers `unavailable`, and the token stays.
 - The access token is refreshed 120 s before its `exp` (Hermes' skew).
 

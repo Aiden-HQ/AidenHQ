@@ -279,6 +279,22 @@ test("a carried session needs no owner visit: asking the adapters reads a signed
     return a.some((x) => x.on) ? a : undefined;
   });
   expect(await accounts()).toEqual([{ account: "telegram:42", on: true }]);
+  // Its module refused, then loaded again: the account it had proves nothing, so only the adapter's word brings the link back.
+  await w.q("update core.connections set status = 'problem', problem = 'module refused: its worker did not answer' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  const module = w.host.registry.modules.get("pairvendor");
+  if (!module) throw new Error("pairvendor is not loaded");
+  expect(await w.host.publish({ ...module, digest: `${module.digest}-again` })).toEqual({ ok: true });
+  fake.s.tg.step = "idle";
+  expect(await w.host.signin.attestAdapters()).toEqual([]);
+  expect((await row("pair_tg")).status).toBe("needs_connect");
+  fake.s.tg.step = "linked";
+  expect(await w.host.signin.attestAdapters()).toEqual(["pair_tg"]);
+  expect(await row("pair_tg")).toEqual({ status: "connected", account: "telegram:42" });
+  // Its own failed check is not the loader's to clear: it stays until a check passes.
+  await w.q("update core.connections set status = 'problem', problem = 'its check failed' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  expect(await w.host.publish({ ...module, digest: `${module.digest}-third` })).toEqual({ ok: true });
+  expect((await row("pair_tg")).status).toBe("problem");
+  await w.q("update core.connections set status = 'connected', problem = null where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
   // Connected rows are not asked again: a later sign-out reads as a problem only through Test, never demoted by this sweep.
   fake.s.tg.step = "idle";
   expect(await w.host.signin.attestAdapters()).toEqual([]);

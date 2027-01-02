@@ -581,8 +581,9 @@ function claudeBox(o: { probes?: number } = {}) {
 async function providers(o: { box?: ReturnType<typeof claudeBox> } = {}) {
   const codex = fakeServer({ prefix: "/backend-api/codex", models: { models: [{ slug: "gpt-6-luna", priority: 1 }] } });
   const clock = { t: Date.now() };
-  const polls = { n: 0 };
+  const polls = { n: 0, refreshes: 0 };
   let refresh: "ok" | "revoked" = "ok";
+  let hold: Promise<void> | undefined;
   const issuer = Object.assign(
     async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -596,6 +597,7 @@ async function providers(o: { box?: ReturnType<typeof claudeBox> } = {}) {
         case "/api/accounts/deviceauth/token":
           return ++polls.n < 2 ? new Response("", { status: 403 }) : Response.json({ authorization_code: "ac", code_verifier: "cv" });
         case "/oauth/token":
+          if (body["grant_type"] === "refresh_token") (polls.refreshes++, await hold);
           if (body["grant_type"] === "refresh_token") return refresh === "revoked" ? Response.json({ error: "invalid_grant" }, { status: 400 }) : Response.json({ access_token: jwt("acct-1", "user-1", exp + 3600, "me@x.test"), refresh_token: "rt-2" });
           return Response.json({ access_token: jwt("acct-1", "user-1", exp), refresh_token: "rt-1", id_token: jwt("acct-1", "user-1", exp, "me@x.test") });
         default:
@@ -609,7 +611,7 @@ async function providers(o: { box?: ReturnType<typeof claudeBox> } = {}) {
   const signin = (extra: Partial<Parameters<typeof providerSignin>[0]> = {}) => (store: Store): ProviderSignin =>
     providerSignin({ store, report: statusWriter(store, () => clock.t), credentials: creds, now: () => clock.t, log: () => undefined, fetch: issuer, issuer: ISSUER, apiBase: codex.url, claude: { spawn: box.spawn, urlWaitMs: 3_000, exitWaitMs: 5_000 }, ...extra });
   stop.push(() => codex.stop());
-  return { codex, clock, creds, box, signin, revoke: () => void (refresh = "revoked"), issuer };
+  return { codex, clock, creds, box, signin, polls, revoke: (until?: Promise<void>) => void ((refresh = "revoked"), (hold = until)), issuer };
 }
 
 
@@ -629,7 +631,8 @@ describe("model provider sign-in", () => {
     expect((await check()).body).toEqual({ state: "pending" });
     p.clock.t += 4_000;
     expect(await check()).toEqual({ status: 200, body: { state: "connected", account: "me@x.test" } });
-    expect(p.creds.v.get("chatgpt_tokens")).toContain("rt-1");
+    const saved = p.creds.v.get("chatgpt_tokens") ?? "";
+    expect(saved).toContain("rt-1");
     expect(p.codex.requests.filter((r) => r.path === "/responses")).toHaveLength(1);
     expect(await providerView(c, "chatgpt")).toMatchObject({ account: "me@x.test", view: { state: "connected" } });
     // The install's first working model is the one it runs on: nothing left to choose.
@@ -641,6 +644,19 @@ describe("model provider sign-in", () => {
     p.revoke();
     expect((await check()).status).toBe(422);
     expect(await providerView(c, "chatgpt")).toMatchObject({ view: { state: "needs_reconnect", action: { kind: "reconnect" } } });
+
+    // A check that began before a newer sign-in finished never lands over it.
+    await p.creds.saveSecret("chatgpt_tokens", saved);
+    let release!: () => void;
+    p.revoke(new Promise<void>((resolve) => (release = resolve)));
+    const before = p.polls.refreshes;
+    const older = check();
+    await until("the older check reached the vendor", async () => p.polls.refreshes > before);
+    p.clock.t += 1_000;
+    await c.w.core.store.tx((tx) => reportStatus(tx, c.w.ws, "chatgpt", { status: "connected", account: "me@x.test", at: new Date(p.clock.t) }));
+    release();
+    expect((await older).status).toBe(422);
+    expect(await providerView(c, "chatgpt")).toMatchObject({ view: { state: "connected" } });
 
     // Reconnect is the same connect again, and a new login replaces the saved one.
     expect((await connect()).body).toHaveProperty("device");
@@ -702,6 +718,20 @@ describe("model provider sign-in", () => {
     answer = { kind: "auth", message: "the key was rejected" };
     await check();
     expect((await providerView(c, "openrouter"))?.view.state).toBe("needs_reconnect");
+    // The key the vendor refused once and takes again is back with nobody pressing Test, and with no paid call.
+    let accepts = false;
+    const auto = p.signin({ keys: { openrouter: { secret: "openrouter_key", check: async () => Promise.reject(new Error("a paid call")), accepts: async () => accepts } } })(c.w.core.store);
+    await p.creds.saveSecret("openrouter_key", "sk-saved");
+    const now = Date.now();
+    const state = async (at: number) => (await auto.recheck(c.w.ws, "openrouter", at), (await providerView(c, "openrouter"))?.view.state);
+    expect(await state(now)).toBe("needs_reconnect");
+    accepts = true;
+    expect(await state(now + 30_000)).toBe("needs_reconnect");
+    expect(await state(now + 61_000)).toBe("connected");
+    // Back once, its next refusal is looked at again at once.
+    await c.report("openrouter", { status: "needs_connect" });
+    p.clock.t = Date.now() + 1_000;
+    expect(await state(now + 62_000)).toBe("connected");
   });
 
   test("a pasted provider key is saved where the provider reads it, checked, and never echoed", async () => {

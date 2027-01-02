@@ -3,6 +3,8 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { detectSandbox, devSandbox } from "../../src/modhost/index.ts";
+import { linuxTest } from "../gates.ts";
 import { fixtures, hostWorld, probe } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
@@ -63,6 +65,69 @@ export default defineModule({
   );
   return root;
 }
+
+// A minimal third-party module: on Linux it builds in the sandbox and runs in its own `tp:` worker.
+function thirdPartyHello(): string {
+  const root = mkdtempSync(join(tmpdir(), "ahq-tp-hello-"));
+  const dir = join(root, "tp-hello");
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(
+    join(dir, "manifest.yaml"),
+    `protocol: 2
+version: 1.0.0
+core: ^3.0.0
+name: tp-hello
+title: TP Hello
+description: A third-party module.
+worker: { entry: src/main.ts }
+connections:
+  tp-hello:
+    transport: { kind: worker }
+    tools: { read: [hello] }
+`,
+  );
+  writeFileSync(join(dir, "src", "main.ts"), 'import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ tools: { "tp-hello": { hello: () => "hello" } } });\n');
+  return dir;
+}
+
+// The platform sandbox with a record of the address-space cap each spawned worker was given, by module name.
+function capSpy() {
+  const detected = detectSandbox();
+  const base = "sandbox" in detected ? detected.sandbox : devSandbox();
+  const caps = new Map<string, number>();
+  const sandbox = {
+    ...base,
+    spawnArgs: (r: Parameters<typeof base.spawnArgs>[0]) => {
+      for (const m of JSON.parse(r.env["AIDENHQ_MODULES"] ?? "[]") as { name: string }[]) caps.set(m.name, r.memoryBytes);
+      return base.spawnArgs(r);
+    },
+  };
+  return { sandbox, capOf: (module: string) => caps.get(module) };
+}
+
+test("a source-declaring official module's worker gets the official slot's 2 GiB cap", async () => {
+  const spy = capSpy();
+  const h = await hostWorld({ dirs: { official: officialWithBlocker() }, sandbox: spy.sandbox, livenessMs: 2_000 });
+  try {
+    expect(h.host.workers.workerOf("blocker")).toBe("src:blocker");
+    expect(h.host.workers.workerOf("probe")).toBe("official");
+    expect(spy.capOf("blocker")).toBe(2 * 1024 ** 3);
+    expect(spy.capOf("probe")).toBe(2 * 1024 ** 3);
+  } finally {
+    await h.close();
+  }
+}, 60_000);
+
+linuxTest("a third-party module's worker stays at 1 GiB", async () => {
+  const spy = capSpy();
+  const h = await hostWorld({ dirs: { thirdParty: [thirdPartyHello()] }, sandbox: spy.sandbox, livenessMs: 2_000 });
+  try {
+    expect(h.host.workers.workerOf("tp-hello")).toBe("tp:tp-hello");
+    expect(spy.capOf("tp-hello")).toBe(1024 ** 3);
+  } finally {
+    await h.close();
+  }
+}, 60_000);
 
 test("one blocking source call cannot fail another module's in-flight call", async () => {
   const h = await hostWorld({ dirs: { official: officialWithBlocker() }, livenessMs: 2_000 });

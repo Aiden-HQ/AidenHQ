@@ -25,7 +25,15 @@ export const TokenSet = z.object({
 });
 export type TokenSet = z.infer<typeof TokenSet>;
 
-export type TokenPorts = { store: SaveSecretPort; log: Log; now(): number; fetch?: typeof fetch; issuer?: string };
+export type TokenPorts = {
+  store: SaveSecretPort;
+  log: Log;
+  now(): number;
+  fetch?: typeof fetch;
+  issuer?: string;
+  /** An update not opened yet: a rollback restores the refresh token this would spend, so nothing is refreshed until it opens. */
+  held?(): boolean;
+};
 
 export function read(s: SaveSecretPort): TokenSet | undefined {
   const raw = s.secret(TOKENS);
@@ -136,6 +144,7 @@ export function createRefresher(o: TokenPorts): (stale: string) => Promise<Token
     const t = read(o.store);
     if (!usable(t)) throw new RefreshError(true, "not signed in to ChatGPT");
     if (t.access_token !== stale) return t;
+    if (o.held?.()) throw new RefreshError(false, "the ChatGPT sign-in is renewed once the update opens");
     const r = await (o.fetch ?? fetch)(`${o.issuer ?? ISSUER}/oauth/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
@@ -160,7 +169,8 @@ export function createRefresher(o: TokenPorts): (stale: string) => Promise<Token
       const said = typeof e === "string" ? e : (e?.code ?? e?.type ?? "");
       // Only a known code is repeated: the endpoint's free text could echo a credential.
       const code = TERMINAL.has(said) ? said : "";
-      if (code || r.status === 401 || r.status === 403) {
+      // A 401 or 403 that names no error is not the endpoint's word on this login (a proxy, a firewall page).
+      if (code || (said && (r.status === 401 || r.status === 403))) {
         await write(o.store, { ...t, revoked: true, access_token: "", refresh_token: "" });
         o.log("chatgpt login ended", { code: code || r.status });
         throw new RefreshError(true, `the ChatGPT login ended (${code || r.status})`);

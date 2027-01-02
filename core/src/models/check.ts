@@ -14,13 +14,16 @@ export type ProviderSignin = {
   connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<ConnectStart | Refusal>;
   /** Where the sign-in stands: a ChatGPT device login is polled once; Claude's pasted `code` finishes its login; otherwise the saved login is checked. */
   test(ws: WorkspaceId, id: ProviderId, code?: string): Promise<Tested | Refusal>;
+  /** A provider that worked and no longer reads connected is checked again on its saved login: one refused or failed call (the vendor's
+   *  own incident) never leaves every agent stopped until a person presses Test. Backs off from 1 to 30 minutes while it keeps failing. */
+  recheck(ws: WorkspaceId, id: ProviderId, now: number): Promise<void>;
   disconnect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<{ ok: true } | Refusal>;
   /** Saves a pasted key into the provider's vault secret and checks it; the key never comes back. */
   setKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<Tested | Refusal>;
 };
 
 /** What a provider's status reads after a check or a disconnect: the connection-status record's own words. */
-type SigninStatus = { status: "connected"; account?: string } | { status: "needs_connect"; account?: null; forget?: true } | { status: "problem"; problem: string };
+type SigninStatus = ({ status: "connected"; account?: string } | { status: "needs_connect"; account?: null; forget?: true } | { status: "problem"; problem: string }) & { /** When the check behind this began: older than a newer sign-in, it changes nothing. */ observedAt?: number };
 export type Checked = true | { kind: ModelErrorKind; message: string };
 export type Connected = { state: "connected"; account: string };
 
@@ -38,7 +41,7 @@ export type ProviderSigninDeps = {
   /** The claude box: `spawn` starts one run in it (the launcher starts the box itself). */
   claude?: { spawn(run: ClaudeRun): BoxProcess; urlWaitMs?: number; exitWaitMs?: number; commandMs?: number; changed?(): void };
   /** The providers that take a pasted key (`Provider.key`): the vault secret it lives in and its live check. */
-  keys?: Partial<Record<ProviderId, { secret: string; check(key: string): Promise<Checked> }>>;
+  keys?: Partial<Record<ProviderId, { secret: string; check(key: string): Promise<Checked>; /** Whether the vendor says it takes the key, asked without a model call: what the automatic recheck spends. */ accepts?(key: string): Promise<boolean> }>>;
 };
 
 /** A real call on the provider: its model list loaded and one short answer streamed to the end. */
@@ -66,5 +69,5 @@ export const keyCheck = (make: (key: string) => Provider) => (key: string) => {
 };
 
 /** A check's outcome as the connection's status: connected, signed out when the provider refuses the login, otherwise failing with its words. */
-export const reportCheck = (d: Pick<ProviderSigninDeps, "report">, ws: WorkspaceId, id: string, r: Checked | { account: string }) =>
-  d.report(ws, id, r === true ? { status: "connected" } : "account" in r ? { status: "connected", account: r.account } : r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message });
+export const reportCheck = (d: Pick<ProviderSigninDeps, "report">, ws: WorkspaceId, id: string, r: Checked | { account: string }, o: { observedAt?: number } = {}) =>
+  d.report(ws, id, { ...(r === true ? { status: "connected" } : "account" in r ? { status: "connected", account: r.account } : r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message }), ...o });

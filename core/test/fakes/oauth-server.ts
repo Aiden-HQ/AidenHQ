@@ -31,7 +31,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
   // what a tools/call answers.
   // `refuseWith`: every refresh answers this status, naming `error` when given. `refreshBody`: a refresh answers 200 with this
   // JSON instead of a token, and a refresh token it carries is one the vendor takes from then on.
-  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; clientSecret?: string; tokenBody?: string; hold?: Promise<void>; failRefresh: number; failStatus: number; rateLimit: boolean; failThenRefuse: boolean; bot?: string; refuseWith?: { status: number; error?: string }; refreshBody?: Record<string, unknown>; mcp?: (r: { method: string; token: string }) => { status: number } | { hold: Promise<void> } | undefined; toolResult?: unknown } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200, failRefresh: 0, failStatus: 502, rateLimit: false, failThenRefuse: false };
+  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; clientSecret?: string; tokenBody?: string; hold?: Promise<void>; failRefresh: number; failStatus: number; rateLimit: boolean; failThenRefuse: boolean; bot?: string; /** What the HTTP API at `/api` answers (a 404 by default). */ apiStatus?: number; refuseWith?: { status: number; error?: string }; refreshBody?: Record<string, unknown>; mcp?: (r: { method: string; token: string }) => { status: number } | { hold: Promise<void> } | undefined; toolResult?: unknown } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200, failRefresh: 0, failStatus: 502, rateLimit: false, failThenRefuse: false };
   let n = 0;
   const pair = (client: string) => {
     n += 1;
@@ -175,7 +175,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
           return json({ error: "unsupported_grant_type" }, 400);
         }
         default:
-          return new Response("not found", { status: 404 });
+          return new Response("not found", { status: url.pathname === "/api" ? (cfg.apiStatus ?? 404) : 404 });
       }
     },
   });
