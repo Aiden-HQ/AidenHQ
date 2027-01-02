@@ -7,6 +7,7 @@ import { boardPart, firstRunRoutes } from "../board/index.ts";
 import { isCoreTool } from "../tool-rows/index.ts";
 import { search } from "../search/index.ts";
 import { WorkspaceId, log as kernelLog, refuse } from "../kinds/index.ts";
+import { wireName } from "../kinds/telemetry.ts";
 import { zoneOr } from "../schedule/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.ts";
 import { adapterClient, detectSandbox, settleUnsplitCaches, isolatedRunner, markSignedOut, statusWriter, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type ModuleHost, type Registry, type Signin } from "../modhost/index.ts";
@@ -215,7 +216,7 @@ export async function runKernel(env: Env): Promise<void> {
   const lifecycle = createLifecycle(lcStore, release);
 
   const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
-  const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""), now: Date.now });
+  const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""), now: Date.now, held: () => !lifecycle.isOpen() });
   // Claude on the owner's plan runs in the launcher's claude box, so it is offered only where the launcher runs computers.
   const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
   const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
@@ -413,8 +414,10 @@ export async function runKernel(env: Env): Promise<void> {
     reports = reportProblems({ store: core.store, ws, view: core.view, host, updater: () => updater.state(), release, fetch });
     // A source is named only when an official module declares it; any other is `custom`.
     const officialSource = (source: string) => ([...(core.modules?.registry.modules.values() ?? [])].some((m) => m.tier === "official" && Object.hasOwn(m.manifest.sources ?? {}, source)) ? source : null);
+    // A connection too: the one an official module ships, or the ChatGPT plan's own login.
+    const officialConnection = (name: string) => (name === "chatgpt" || [...(core.modules?.registry.modules.values() ?? [])].some((m) => m.tier === "official" && Object.hasOwn(m.manifest.connections ?? {}, name)) ? wireName(name) : null);
     // Counted only while the exporter sends (the updater's opt-out and the owner's latest word, as its last pass judged them).
-    health = startHealthTelemetry({ store: core.store, ws, view: core.view, consent: async () => exporter.sending(), officialSource, webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname });
+    health = startHealthTelemetry({ store: core.store, ws, view: core.view, consent: async () => exporter.sending(), officialSource, officialConnection, webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname });
   }
   boot.lap("core and modules");
   started = { registry: core.modules?.registry };
@@ -538,11 +541,13 @@ export async function runKernel(env: Env): Promise<void> {
       // Its probes run beside the pass, a few at a time with a deadline each: one slow vendor never holds the sign-in and
       // refused-module work of the next minute, nor another vendor's recovery.
       const rechecking = singleFlight((skip: Set<string>) => host.signin.recheckProblems({ skip }));
+      const providerCheck = singleFlight(() => provider(core.store).recheck(ws, chosen().provider, Date.now()));
       const checks = singleFlight(async () => {
         const checked = new Set<string>();
         if (outages.length || retryAll) await resume(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a saved sign-in failed", err));
         await host.signin.attestAdapters({ checked }).catch((err: unknown) => kernelLog("error", "kernel", "asking the adapters whether they are signed in failed", err));
         void rechecking.run(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a connection's problem failed", err));
+        void providerCheck.run().catch((err: unknown) => kernelLog("error", "kernel", "re-checking the model provider's sign-in failed", err));
         // A vendor that has not answered for a day reaches the owner, once per outage.
         await host.signin.reportOutages({ now: Date.now() }).catch((err: unknown) => kernelLog("error", "kernel", "telling the owner of a vendor outage failed", err));
         // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.

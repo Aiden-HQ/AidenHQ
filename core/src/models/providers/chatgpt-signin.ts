@@ -30,6 +30,8 @@ export function chatgptSignin(d: ProviderSigninDeps) {
   // A login that lists the account's models and answers a test call. A new login is checked in memory and saved only then;
   // the saved one is checked through the vault, so a refresh it runs is saved where every caller reads it.
   async function chatgptCheck(ws: WorkspaceId, fresh: TokenSet | undefined, current: () => boolean): Promise<Connected | Refusal> {
+    // A saved login's check says nothing of a sign-in finished while it ran.
+    const began = fresh ? {} : { observedAt: d.now() };
     let held = fresh;
     const store: SaveSecretPort = held
       ? { secret: (n) => (n === TOKENS ? JSON.stringify(held) : d.credentials.secret(n)), saveSecret: async (n, v) => { if (n === TOKENS) held = TokenSet.parse(JSON.parse(v)); else await d.credentials.saveSecret(n, v); } }
@@ -40,10 +42,10 @@ export function chatgptSignin(d: ProviderSigninDeps) {
       const why = ids instanceof Error ? ids.message : "its model list came back empty";
       // A saved login whose refresh ended is signed out, not failing.
       const ended = !fresh && !usable(read(d.credentials));
-      return failed(ws, fresh, ended ? "auth" : "transient", ended ? "The ChatGPT sign-in ended: sign in again." : `ChatGPT signed in, but ${why}. This plan may not include Codex: check it in ChatGPT, then start again.`);
+      return failed(ws, fresh, began, ended ? "auth" : "transient", ended ? "The ChatGPT sign-in ended: sign in again." : `ChatGPT signed in, but ${why}. This plan may not include Codex: check it in ChatGPT, then start again.`);
     }
     const r = await probe(p, p.picks().default.model);
-    if (r !== true) return failed(ws, fresh, r.kind, r.kind === "quota" ? "Your ChatGPT plan's Codex limit is reached. Try again once it resets." : `ChatGPT signed in but didn't answer a test call: ${r.message}`);
+    if (r !== true) return failed(ws, fresh, began, r.kind, r.kind === "quota" ? "Your ChatGPT plan's Codex limit is reached. Try again once it resets." : `ChatGPT signed in but didn't answer a test call: ${r.message}`);
     const t = held ?? read(d.credentials);
     if (!t) return refuse("signin_failed", "Sign in to ChatGPT again.");
     if (fresh) {
@@ -53,12 +55,12 @@ export function chatgptSignin(d: ProviderSigninDeps) {
       d.log("chatgpt signed in", { plan: t.plan ?? "unknown" });
     }
     const account = t.email ?? t.account_id;
-    await reportCheck(d, ws, "chatgpt", { account }, fresh !== undefined);
+    await reportCheck(d, ws, "chatgpt", { account }, fresh ? { signin: {} } : began);
     return { state: "connected", account };
   }
   // A saved login that fails reports the connection; a new one that fails leaves the saved login and its status alone.
-  async function failed(ws: WorkspaceId, fresh: TokenSet | undefined, kind: ModelErrorKind, why: string): Promise<Refusal> {
-    if (!fresh) await reportCheck(d, ws, "chatgpt", { kind, message: why });
+  async function failed(ws: WorkspaceId, fresh: TokenSet | undefined, began: { observedAt?: number }, kind: ModelErrorKind, why: string): Promise<Refusal> {
+    if (!fresh) await reportCheck(d, ws, "chatgpt", { kind, message: why }, began);
     return refuse("signin_failed", why);
   }
 

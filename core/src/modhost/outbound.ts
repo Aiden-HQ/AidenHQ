@@ -9,17 +9,18 @@ import type { Health } from "./status.ts";
 
 /** The credential a request carries: its headers, the concrete account it is (never "default") and the value they hold. */
 export type Sent = { headers: Record<string, string>; account: string; value: string };
-/** What renewing a refused credential came to: a replacement (another call's, or a refresh's), the vendor refusing the sign-in
- *  (its lapse already recorded), its token endpoint not answering, or nothing to say of the vendor (no sign-in saved, a held kernel). */
-export type Renewal = { sent: Sent } | { refused: true } | { outage: string } | { local: true };
+/** What renewing a refused credential came to: a replacement (another call's, or a refresh's; `same`: one that can't be renewed,
+ *  to be sent once more before its refusal counts), the vendor refusing the sign-in (its lapse already recorded), its token
+ *  endpoint not answering, or nothing to say of the vendor (no sign-in saved, a held kernel). */
+export type Renewal = { sent: Sent; same?: true } | { refused: true } | { outage: string } | { local: true };
 
 // `pathToken`: a `path_token` connection's token is not a header; the kernel fills the URL's `<token>` slot with it.
-// `renew`: the vendor answered 401 to `rejected`, the value sent for `account`. `observe`: what one exchange showed of the
+// `renew`: the vendor answered 401 to `rejected`, the value sent for `account` (`confirmed`: nothing will ask it again). `observe`: what one exchange showed of the
 // connection's health; it never throws.
 export type Credentials = {
   headers(c: { connection: string; account: string }): Promise<Sent | undefined>;
   pathToken?(c: { connection: string; account: string }): Promise<Sent | undefined>;
-  renew?(c: { connection: string; account: string; rejected: string }): Promise<Renewal>;
+  renew?(c: { connection: string; account: string; rejected: string; confirmed?: true }): Promise<Renewal>;
   // `account`: the account the exchange went as; one other than the default says nothing of the connection as a whole.
   observe?(connection: string, health: Health, observedAt: number, why: string, account?: string): Promise<void>;
 };
@@ -38,10 +39,18 @@ export const fairTimeout = (budgetMs: number, connectionMs: number) => budgetMs 
  * again; a refusal is already recorded; an outage of the token endpoint is observed here. A caller tells its own caller a
  * transient failure for an outage, never a missing sign-in.
  */
-export async function renewOn401(credentials: Credentials, connection: string, sent: Sent, observedAt: number): Promise<Renewal> {
-  const r = (await credentials.renew?.({ connection, account: sent.account, rejected: sent.value })) ?? { local: true as const };
+export async function renewOn401(credentials: Credentials, connection: string, sent: Sent, observedAt: number, o: { confirmed?: true } = {}): Promise<Renewal> {
+  const r = (await credentials.renew?.({ connection, account: sent.account, rejected: sent.value, ...o })) ?? { local: true as const };
   if ("outage" in r) await credentials.observe?.(connection, "unavailable", observedAt, r.outage, sent.account);
   return r;
+}
+
+/** The request sent again with `renewal` was answered 401 too. True: it was the same credential, now refused twice, and its lapse
+ *  is recorded. False: a sign-in the vendor had just renewed, so the vendor is failing and the connection says so. */
+export async function refusedAgain(credentials: Credentials, connection: string, renewal: { sent: Sent; same?: true }, observedAt: number): Promise<boolean> {
+  if (renewal.same) return "refused" in (await renewOn401(credentials, connection, renewal.sent, observedAt, { confirmed: true }));
+  await credentials.observe?.(connection, "unavailable", observedAt, "the vendor refused a sign-in it had just renewed (401)", renewal.sent.account);
+  return false;
 }
 
 /** A write's request carrying `sent` was answered `status` (undefined: no answer): the connection's health, and a 401 renews
@@ -50,7 +59,7 @@ export async function writeAnswered(credentials: Credentials, connection: string
   if (!sent) return;
   const h = status === undefined ? "unavailable" : healthOf(status);
   // Best effort: a renewal that fails here (the kernel's store) never changes how the write's own answer is read.
-  if (h === "rejected") await renewOn401(credentials, connection, sent, startedAt).catch((err: unknown) => log("error", "modhost", `renewing ${connection}'s sign-in after a write's 401 failed`, err));
+  if (h === "rejected") await renewOn401(credentials, connection, sent, startedAt, { confirmed: true }).catch((err: unknown) => log("error", "modhost", `renewing ${connection}'s sign-in after a write's 401 failed`, err));
   else await credentials.observe?.(connection, h, startedAt, status === undefined ? "the vendor did not answer" : `the vendor answered ${status}`, sent.account);
 }
 

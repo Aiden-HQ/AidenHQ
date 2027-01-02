@@ -47,6 +47,8 @@ producers (the updater, the kernel, or both).
     Each gap counts whole in the hour it ended.
   - `feeds`: `poll_late_s` is how long past its planned time a source's latest poll is (none due: null). Finished histories and
     scopes waiting for a sign-in are left out, so a large value is a stuck feed. `poll_age_s` is its older form, now null.
+  - `refreshes`: saved sign-ins renewed with the vendor, per connection: renewed, no usable answer, or refused with one of a fixed
+    list of codes. The Claude plan renews its own, so it is not here.
   - `listen_ends`: push listeners that ended unasked in the hour, by source (official name or `custom`) and how:
     `worker_restarted`, `lease` (another runtime took it), `timeout`, `replaced` or `failed`. A kernel stop, a disconnect, a
     module switched off and a listen that returns cleanly are not counted. A partial hour (a restart) carries no liveness.
@@ -57,10 +59,13 @@ producers (the updater, the kernel, or both).
   `need` such as an organization's sign-on), from what to what, and why as a code. The end of an outage also says:
   - `by`: a `person` who signed in, or `itself` (a refresh, a retry, a check), as the action recorded it. Absent for
     a need, and for an app mended at the vendor: nothing here saw who did it.
+  - `how`, with `itself`: a `check` the kernel made, the next real `call`, or its `module` loading again.
   - `signin`: `first` or `again`, on every sign-in a person finished. One from `connected` replaced a sign-in that still worked.
   - `cause`: why it was down. `release_changed`, `scopes_added`, `app_outdated`, `module_refused` and `module_down` are AidenHQ's doing, not the
     vendor's or the person's.
   - `down_s`: how long it was down.
+
+  A connection that stops says `worked`: whether it ever had. One nobody signed in to is set-up, not a lost connection.
 - **Runs, model calls, tool calls and setup** (`core/src/lifecycle/telemetry-runs.ts`, on the page with the daily counts): per
   closed UTC hour (sent two hours after it closes, so model calls are settled and priced; the last 48 hours at most),
   `run.hourly` by agent role, harness, provider, model, end code and failure `cause` (`runCause`: from the end code and the model gateway's last call for the attempt, never from text: `model_auth`, `model_credit`, `model_rate`, `model_error`, `model_output`, `spend_limit`, `box_start`, `tools_unreachable`, `stalled`, `timeout`, `harness_exit`, `other`; null for a run that finished); `model.hourly`, the spend ledger's one rollup (calls, tokens, cached tokens, cost) by agent role, provider, model,
@@ -130,6 +135,8 @@ person. One still open is its own state.
   cause (the person chose to) or is a `first` sign-in. `by: itself` is a drop that healed.
 - **Updates**: `update.outcome`. `trigger: night` needed nobody; `update_now`, `cli` and `install` are a person's.
 - **Stopped work**: `work.daily` `stops`, by who ended it.
+- **Restarts**: `host.health`'s kernel `restarts`, Docker's own count. The updater sends it, so a kernel that restarts in a loop still
+  shows.
 - **Sleep**: `slept_s` tells a host that was asleep from one that failed.
 
 ## What the receiver keeps

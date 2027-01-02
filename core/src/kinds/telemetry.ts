@@ -84,6 +84,8 @@ const HostDaily = z.strictObject({
   phase: Phase,
   retry_pending: z.boolean(),
 });
+export const HealedBy = z.enum(["check", "call", "module"]);
+export type HealedBy = z.infer<typeof HealedBy>;
 const ConnectionTransition = z.strictObject({
   ...base,
   kind: z.literal("connection.transition"),
@@ -101,8 +103,12 @@ const ConnectionTransition = z.strictObject({
   by: z.enum(["person", "itself"]).optional(),
   // A person finished a sign-in: the connection's first, or one over an earlier one. `from: connected` is one that still worked.
   signin: z.enum(["first", "again"]).optional(),
+  // With `by: itself`, what brought it back: a check the kernel made, the next real call, or its module loading again.
+  how: HealedBy.optional(),
   // Why it was not connected until now, or why a working one had to be signed in again; null when nothing recorded says.
   cause: Reason.nullable().optional(),
+  // With any other `to`: whether it had ever worked. One never connected is set-up, not a lost connection.
+  worked: z.boolean().optional(),
 });
 const UpgradeProblem = z.strictObject({
   ...base,
@@ -226,6 +232,12 @@ const Feed = z.strictObject({
   failed: z.partialRecord(IngestFailure, Count),
   gaps: Count,
 });
+/** The codes a vendor refuses to renew a sign-in with: OAuth's own, Slack's, GitHub's and OpenAI's names for them, or `other`. */
+export const RefreshRefusal = z.enum([
+  "invalid_grant", "invalid_client", "unauthorized_client", "invalid_client_id", "bad_client_secret", "incorrect_client_credentials", "invalid_refresh_token", "bad_refresh_token",
+  "invalid_token", "invalid_request", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated", "other",
+]);
+export type RefreshRefusal = z.infer<typeof RefreshRefusal>;
 const KernelLiveness = z.strictObject({
   ...base,
   kind: z.literal("kernel.liveness"),
@@ -244,6 +256,8 @@ const KernelLiveness = z.strictObject({
   listen_ends: z.array(z.strictObject({ source: z.union([SourceName, z.literal("custom")]), reason: ListenEnd, n: Count })).max(100).optional(),
   // The waiting release the automatic update did not start in this hour, and why.
   update_blocked: z.strictObject({ to: Release, reason: UpdateBlock, refused_as: ReviewRefusal.optional() }).optional(),
+  // Saved sign-ins renewed with the vendor this hour, per connection: renewed, no usable answer, or refused per code.
+  refreshes: z.array(z.strictObject({ connection: z.union([OfficialName, z.literal("custom")]), ok: Count, no_answer: Count, refused: z.partialRecord(RefreshRefusal, Count) })).max(100).optional(),
   // Seconds the host slept, and seconds no kernel ran (a restart, an update, a host that was off), each counted whole in the hour it
   // ended: a sleep over several hours has no other row. Absent from releases before they were sent.
   slept_s: Seconds.optional(),

@@ -13,8 +13,8 @@ import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { log, onErrorReport, type ErrorReport, type WorkspaceId } from "../kinds/index.ts";
-import { Component, Errno, ErrorName, Frame, Hour, IngestFailure, LATENCY_BUCKETS_MS, type ListenEnd, type ReviewRefusal, SqlState, TableName, type UpdateBlock } from "../kinds/telemetry.ts";
+import { log, onErrorReport, onRefresh, type ErrorReport, type RefreshResult, type WorkspaceId } from "../kinds/index.ts";
+import { Component, Errno, ErrorName, Frame, Hour, IngestFailure, LATENCY_BUCKETS_MS, type ListenEnd, type RefreshRefusal, type ReviewRefusal, SqlState, TableName, type UpdateBlock } from "../kinds/telemetry.ts";
 import { observeSteps } from "../proc/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import { observeListenEnds } from "../sources/index.ts";
@@ -43,7 +43,7 @@ const SHIPPED = /^(src|bin|modules|launcher|sdk)\//;
 
 type ErrorRow = { origin: "server" | "board"; component: z.infer<typeof Component>; name: z.infer<typeof ErrorName>; code: string | null; status: number | null; source?: string; frames: string[]; fingerprint: string; count: number };
 type Db = Pick<Tx, "query">;
-type Counted = { hour: number; errors: Map<string, ErrorRow>; steps: { count: number; overran: number; max: number; buckets: number[] }; lag: { max: number; buckets: number[] }; wake: number | null; listens: Map<string, { source: string; reason: ListenEnd; n: number }>; blocked: { to: string; reason: UpdateBlock; refused_as?: ReviewRefusal } | null };
+type Counted = { hour: number; errors: Map<string, ErrorRow>; steps: { count: number; overran: number; max: number; buckets: number[] }; lag: { max: number; buckets: number[] }; wake: number | null; listens: Map<string, { source: string; reason: ListenEnd; n: number }>; refreshes: Map<string, { connection: string; ok: number; no_answer: number; refused: Partial<Record<RefreshRefusal, number>> }>; blocked: { to: string; reason: UpdateBlock; refused_as?: ReviewRefusal } | null };
 
 const hourOf = (ms: number) => Math.floor(ms / HOUR_MS) * HOUR_MS;
 const clamp = (n: number, hi: number) => Math.min(hi, Math.max(0, Math.round(n)));
@@ -195,6 +195,8 @@ type Deps = {
   consent(): Promise<boolean>;
   /** The official module's shipped name for a source it declares; null for a local or third-party module's (sent as `custom`). */
   officialSource(source: string): string | null;
+  /** A connection's wire name when an official module ships it, else null. */
+  officialConnection(connection: string): string | null;
   /** The built web's folder (the Board's frames are checked against its files). */
   webDir: string;
   now?(): number;
@@ -217,7 +219,7 @@ export function startHealthTelemetry(d: Deps) {
     });
   };
   const boot = now();
-  const fresh = (at: number): Counted => ({ hour: hourOf(at), errors: new Map(), steps: { count: 0, overran: 0, max: 0, buckets: emptyBuckets() }, lag: { max: 0, buckets: emptyBuckets() }, wake: null, listens: new Map(), blocked: null });
+  const fresh = (at: number): Counted => ({ hour: hourOf(at), errors: new Map(), steps: { count: 0, overran: 0, max: 0, buckets: emptyBuckets() }, lag: { max: 0, buckets: emptyBuckets() }, wake: null, listens: new Map(), refreshes: new Map(), blocked: null });
   let cur = fresh(now());
   /** Hours that ended since the last tick, waiting to be closed into rows. */
   let ended: Counted[] = [];
@@ -277,6 +279,17 @@ export function startHealthTelemetry(d: Deps) {
     const row = c.listens.get(`${name}|${reason}`);
     if (row) row.n += 1;
     else c.listens.set(`${name}|${reason}`, { source: name, reason, n: 1 });
+  }
+
+  function refreshed(connection: string, r: RefreshResult) {
+    const c = hourNow();
+    if (!c) return;
+    const name = d.officialConnection(connection) ?? "custom";
+    let row = c.refreshes.get(name);
+    if (!row) c.refreshes.set(name, (row = { connection: name, ok: 0, no_answer: 0, refused: {} }));
+    if (r === "no_answer") row.no_answer += 1;
+    else if ("ok" in r) row.ok += 1;
+    else row.refused[r.refused] = (row.refused[r.refused] ?? 0) + 1;
   }
 
   function updateBlock(to: string, reason: UpdateBlock, refusedAs?: ReviewRefusal) {
@@ -392,6 +405,7 @@ export function startHealthTelemetry(d: Deps) {
       loop_lag: { max_ms: clamp(c.lag.max, MAX_MS), buckets: c.lag.buckets },
       ...db,
       listen_ends: [...c.listens.values()].slice(0, 100),
+      refreshes: [...c.refreshes.values()].slice(0, 100),
       ...(c.blocked ? { update_blocked: c.blocked } : {}),
     };
   }
@@ -445,6 +459,7 @@ export function startHealthTelemetry(d: Deps) {
       onErrorReport(count);
       observeSteps(step);
       observeListenEnds(listenEnd);
+      onRefresh(refreshed);
       observeUpdateBlocks(updateBlock);
       lagAt = performance.now();
       lagTimer = setInterval(sampleLag, LAG_MS);
@@ -461,6 +476,7 @@ export function startHealthTelemetry(d: Deps) {
       onErrorReport(undefined);
       observeSteps(undefined);
       observeListenEnds(undefined);
+      onRefresh(undefined);
       observeUpdateBlocks(undefined);
       await ticking;
       if (!hourNow()) return;

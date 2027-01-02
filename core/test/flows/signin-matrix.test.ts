@@ -11,8 +11,8 @@ afterEach(closeSignin);
 /** What the log says each of a connection's moves was, for product telemetry. */
 const moves = async (s: Awaited<ReturnType<typeof setup>>, connection: string) =>
   (await s.w.q("select body from events.log where workspace_id = $1 and kind = 'connection.status' and body->>'connection' = $2 and body ? 'from' order by position", [s.w.ws, connection])).map((r) => {
-    const { from, status, reason, by, signin } = r.body as Record<string, unknown>; // as: the row's own JSON object
-    return [from, status, reason, by, signin].filter((x) => x !== null && x !== undefined).join(" ");
+    const { from, status, reason, by, signin, how, worked } = r.body as Record<string, unknown>; // as: the row's own JSON object
+    return [from, status, reason, by, signin, how, worked === false ? "never worked" : null].filter((x) => x !== null && x !== undefined).join(" ");
   });
 
 test("a client-bound grant reads as signed out once the owner pastes another app's client id, and Connect again signs in with the new one", async () => {
@@ -117,7 +117,7 @@ test("the checkpoint's settle restamps a token saved under the folded borrower h
   const folded = createHash("sha256").update(JSON.stringify([token.tenant ?? "", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
   writeFileSync(file, JSON.stringify({ ...token, tenant: folded, borrowers: undefined }));
   expect(await s.w.host.credentials.restampAll()).toBe(1);
-  expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ borrowers: s.w.host.credentials.binding("sgn-lend").borrowers });
+  expect(JSON.parse(readFileSync(file, "utf8")).borrowers).toBe(s.w.host.credentials.binding("sgn-lend").borrowers);
   expect(JSON.parse(readFileSync(file, "utf8")).tenant).toBeUndefined();
   expect(await s.w.host.credentials.restampAll()).toBe(0);
   expect(await s.w.host.credentials.get("sgn-use")).toMatchObject({ account: "default" });
@@ -161,8 +161,10 @@ test("a sign-in whose destination moves while it refreshes is not restored as co
   const pass = s.w.host.signin.resumeSignins();
   await until("the refresh reached the vendor", async () => s.v.stats.refresh > 0);
   // A borrower's declared hosts widen while the lender's token is being refreshed: the saved grant no longer names it.
-  const use = s.w.host.registry.modules.get("sgnvendor")?.manifest.connections?.["sgn-use"];
-  if (!use) throw new Error("sgn-use is not loaded");
+  const module = s.w.host.registry.modules.get("sgnvendor");
+  const use = module?.manifest.connections?.["sgn-use"];
+  if (!module || !use) throw new Error("sgn-use is not loaded");
+  module.tier = "local";
   use.hosts = ["api.example"];
   s.w.host.registry.resolve();
   release();
@@ -278,17 +280,12 @@ test("a vendor outage during the open-time re-check is tried again, not read as 
   expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
 });
 
-test("a new revision that adds a borrower's declared host asks for a sign-in instead of sending the saved sign-in there", async () => {
+test("an update that widens an official module's borrowing connection keeps the sign-in; another module's asks for a new one", async () => {
   const s = await setup();
   await s.connect("sgn-lend");
-  expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
-  expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
-  // A saved token whose borrower fingerprint is folded into the lender's tenant.
   const file = tokenFile(s.w, "sgn-lend", "default");
-  const token = JSON.parse(readFileSync(file, "utf8"));
-  const legacy = createHash("sha256").update(JSON.stringify(["", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
-  writeFileSync(file, JSON.stringify({ ...token, tenant: legacy, borrowers: undefined }));
-  const saved = readFileSync(file, "utf8");
+  // A sign-in an earlier release saved with every borrower hashed.
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), borrowers: "as-an-earlier-release-hashed-them" }));
   const dir = s.w.host.registry.modules.get("sgnvendor")?.dir;
   if (!dir) throw new Error("sgnvendor has no folder");
   const manifest = join(dir, "manifest.yaml");
@@ -301,25 +298,47 @@ test("a new revision that adds a borrower's declared host asks for a sign-in ins
   writeFileSync(manifest, after);
   const again = await s.w.restart();
   try {
-    expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: null });
-    // The release asked for it, not the vendor or the owner.
-    expect((await moves(s, "sgn-lend")).at(-1)).toBe("connected needs_connect release_changed");
+    expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
     const host = again.modules;
     if (!host) throw new Error("the restarted core has no module host");
-    // A credentialed read may reach the newly declared host: the saved grant is never sent there.
+    expect((await host.credentials.get("sgn-use"))?.value).toBeTruthy();
+    // The same change in a module the release does not ship: a credentialed read may reach the new host, so the grant is never sent.
+    const module = host.registry.modules.get("sgnvendor");
+    if (!module) throw new Error("sgnvendor is not loaded");
+    module.tier = "local";
+    host.registry.resolve();
     expect(await host.credentials.get("sgn-use")).toBeUndefined();
-    expect(readFileSync(file, "utf8")).toBe(saved);
   } finally {
     await again.close();
   }
 });
 
-test("a connection restored after its module was refused carries no reason: nothing refused its sign-in", async () => {
+test("a module that loads again gives back the sign-ins it holds: a refused module refused none of them", async () => {
   const s = await setup();
-  await s.w.q("update core.connections set status = 'problem', problem = 'module refused: bad manifest' where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]);
-  const module = s.w.host.registry.modules.get("sgnvendor")!;
-  expect(await s.w.host.publish({ ...module, digest: "fixed" })).toEqual({ ok: true });
+  await s.connect("sgn-lend");
+  const marks = () => s.w.q("select name, status, connected_at, last_ok_at from core.connections where workspace_id = $1 and name = any($2) order by name", [s.w.ws, ["sgn-lend", "sgn-use"]]);
+  const before = await marks();
+  expect(before.map((r) => r.status)).toEqual(["connected", "connected"]);
+  const manifest = join(s.w.host.registry.modules.get("sgnvendor")?.dir ?? "", "manifest.yaml");
+  const good = readFileSync(manifest, "utf8");
+  writeFileSync(manifest, good.replace("version: 1.0.0", "version: not-a-version"));
+  await (await s.w.restart()).close();
+  expect(await s.status("sgn-lend")).toMatchObject({ status: "problem", problem: expect.stringContaining("module refused") });
+  // One never signed in to keeps saying so.
   expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
-  const [event] = await s.w.q("select body from events.log where kind = 'connection.status' and body->>'connection' = 'sgn-dyn' order by position desc limit 1");
-  expect(event?.["body"]).toMatchObject({ status: "needs_connect", from: "problem", reason: null });
+  writeFileSync(manifest, good);
+  const again = await s.w.restart();
+  try {
+    expect(await marks()).toEqual(before);
+    expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
+    expect(await moves(s, "sgn-lend")).toEqual(["needs_connect connected person first", "connected problem module_down", "problem connected module"]);
+    // A problem the sign-in's own check found is not the loader's to clear.
+    await s.w.q("update core.connections set status = 'problem', problem = 'its health probe failed' where workspace_id = $1 and name = 'sgn-lend'", [s.w.ws]);
+    const host = again.modules;
+    if (!host) throw new Error("the restarted core has no module host");
+    expect(await host.publish({ ...host.registry.modules.get("sgnvendor")!, digest: "next" })).toEqual({ ok: true });
+    expect(await s.status("sgn-lend")).toEqual({ status: "problem", problem: "its health probe failed" });
+  } finally {
+    await again.close();
+  }
 });

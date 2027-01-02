@@ -13,13 +13,13 @@ import { lockDeclarations, type Store, type Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
 import { TIER, type LoadedModule } from "./module.ts";
 import { byTrust, contested, ownersOf } from "./claims.ts";
-import { resolveConnections, transportStatus, type ResolvedConnection } from "./connection.ts";
+import { authOf, resolveConnections, transportStatus, type ResolvedConnection } from "./connection.ts";
 
 export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
 import { loadDeclarations, lockRoutines, Refused as DeclRefused, refreshRecipes, retractDeclarations, retractGrants, seedGrants, settleContributions, settleOffers, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
-import { HANGING_PROBLEM, reportModuleStatus, reportStatus } from "./status.ts";
+import { HANGING_PROBLEM, REFUSED_PROBLEM, reportModuleStatus, reportStatus } from "./status.ts";
 import { errText, log } from "../kinds/index.ts";
 import { dropParked, parkSubscriptions } from "../work/index.ts";
 
@@ -354,7 +354,7 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
       `insert into core.connections (workspace_id, name, module, transport, status, problem, optional) values ($1, $2, $3, $4, $5, $6, $7)
        on conflict (workspace_id, name) do update set transport = excluded.transport, optional = excluded.optional
        where core.connections.module = excluded.module
-       returning (xmax = 0) as created, status, problem, outage_since is not null as outage`,
+       returning (xmax = 0) as created, status, problem, outage_since is not null as outage, account, connected_at, last_ok_at`,
       [ws, name, m.name, JSON.stringify(c.transport), state.status, state.problem, c.optional === true],
     );
     if (!up.rowCount) throw new Taken(name);
@@ -364,7 +364,10 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
     // the admitted revision answers and clears it with the connection's saved state.
     const keepHang = m.bundle !== undefined && up.rows[0]?.status === "problem" && up.rows[0]?.problem === HANGING_PROBLEM;
     const outage = up.rows[0]?.outage === true && state.status !== "problem";
-    if (!o.preview && !keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check", reason: "module_down" } : { status: state.status, reason: null });
+    if (!o.preview && !keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) {
+      const s = state.status === "problem" ? { status: "problem" as const, problem: state.problem ?? "it failed its last check", reason: "module_down" as const } : await cleared(tx, ws, name, c, state.status, up.rows[0]);
+      if (s) await reportStatus(tx, ws, name, s);
+    }
     // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
     if (up.rows[0]?.created === true) {
       await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
@@ -384,6 +387,21 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
   const appTaken = await writeApps(tx, ws, m);
   if (appTaken) throw new DeclRefused(appTaken);
   return { ok: true, before, after: await grantView(tx, ws) };
+}
+
+const Marks = z.object({ problem: z.string().nullable(), account: z.string().nullable(), connected_at: z.date().nullable(), last_ok_at: z.date().nullable() });
+/** A loader's problem cleared: a connection that still holds its sign-in reads connected, with its own marks. The module failed, not the sign-in. Another problem of one (its own check failed) is left to the next check. */
+async function cleared(tx: Tx, ws: WorkspaceId, name: string, c: Connection, status: "connected" | "needs_connect", row: unknown): Promise<Parameters<typeof reportStatus>[3] | undefined> {
+  const was = Marks.parse(row);
+  const auth = authOf(c);
+  const saved =
+    status === "connected" ||
+    (auth.kind === "pairing"
+      ? was.account !== null
+      : Boolean((await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and is_default", [ws, auth.kind === "credential" ? auth.credential : name])).rowCount));
+  if (!saved) return { status: "needs_connect", reason: null };
+  if (status === "needs_connect" && was.problem !== HANGING_PROBLEM && !was.problem?.startsWith(REFUSED_PROBLEM)) return undefined;
+  return { status: "connected", reason: null, how: "module", ...(was.connected_at ? { connectedAt: was.connected_at } : {}), ...(was.last_ok_at ? { lastOkAt: was.last_ok_at } : {}) };
 }
 
 /**
@@ -466,7 +484,7 @@ export async function refuseModule(store: Store, ws: WorkspaceId, name: string, 
   await store.tx(async (tx) => {
     await lockRoutines(tx, ws, [name]);
     await upsertModule(tx, ws, name, { tier, version: null, digest, why, services: {} });
-    await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}`, reason: "module_down" });
+    await reportModuleStatus(tx, ws, name, { status: "problem", problem: `${REFUSED_PROBLEM}${why}`, reason: "module_down" });
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
     // Its subscriptions go with its declarations; where they stood is kept, so what was logged meanwhile is delivered when it loads.
     await parkSubscriptions(tx, ws, name);

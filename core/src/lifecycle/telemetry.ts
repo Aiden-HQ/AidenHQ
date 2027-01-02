@@ -6,7 +6,7 @@
 import { z } from "zod";
 import { read, type Logged } from "../events/index.ts";
 import { type WorkspaceId, log as kernelLog } from "../kinds/index.ts";
-import { type Batch, Reason, type TelemetryEvent, type TelemetryHost, Status, backoffMs, chunk, contactEmail, eventId, send, validEvents, wireName, wireRelease } from "../kinds/telemetry.ts";
+import { type Batch, HealedBy, Reason, type TelemetryEvent, type TelemetryHost, Status, backoffMs, chunk, contactEmail, eventId, send, validEvents, wireName, wireRelease } from "../kinds/telemetry.ts";
 import { singleFlight } from "../proc/index.ts";
 import { hourAfter, hourly, recordMilestones } from "./telemetry-runs.ts";
 import { telemetryConsent, type SettingsView } from "../settings/index.ts";
@@ -74,7 +74,7 @@ const Row = z.object({
 });
 type Row = z.infer<typeof Row>;
 
-const ConnBody = z.object({ connection: z.string(), module: z.string(), status: Status, from: Status.optional(), reason: z.string().nullable().optional(), scope: z.enum(["connection", "account", "app"]).optional(), expired: z.boolean().optional(), was: Status.optional(), by: z.literal("person").optional(), signin: z.enum(["first", "again"]).optional(), cause: z.string().optional(), open: z.boolean().optional(), account: z.string().optional(), need: z.object({ key: z.string(), reason: z.string(), open: z.boolean() }).optional() });
+const ConnBody = z.object({ connection: z.string(), module: z.string(), status: Status, from: Status.optional(), reason: z.string().nullable().optional(), scope: z.enum(["connection", "account", "app"]).optional(), expired: z.boolean().optional(), was: Status.optional(), by: z.literal("person").optional(), signin: z.enum(["first", "again"]).optional(), cause: z.string().optional(), open: z.boolean().optional(), how: HealedBy.optional(), worked: z.boolean().optional(), account: z.string().optional(), need: z.object({ key: z.string(), reason: z.string(), open: z.boolean() }).optional() });
 type ConnBody = z.infer<typeof ConnBody>;
 /** What a logged row moved (the connection, one account, an agent's own app or one need): from what to what, and why. */
 type Status = z.infer<typeof Status>;
@@ -300,7 +300,8 @@ export function startTelemetry(d: Deps) {
         const by = b.data.by ?? (move.scope === "need" || move.scope === "app" ? undefined : "itself");
         // A connection the owner disconnected to sign in again held one before: the log remembers what its row forgot.
         const signin = b.data.signin && (was?.cause ? "again" : b.data.signin);
-        const back = move.to === "connected" ? { ...(by ? { by } : {}), ...(signin ? { signin } : {}), cause: was?.cause ?? (isReason(b.data.cause) ? b.data.cause : null) } : {};
+        const back = move.to === "connected" ? { ...(by ? { by } : {}), ...(signin ? { signin } : {}), ...(by === "itself" && b.data.how ? { how: b.data.how } : {}), cause: was?.cause ?? (isReason(b.data.cause) ? b.data.cause : null) }
+          : b.data.worked === undefined ? {} : { worked: b.data.worked };
         out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), ...move, down_s: was?.down ?? null, ...back });
       } else if (e.kind === BOARD_HEALTH) {
         // Already counted from the catalogue when logged (telemetry-board.ts); its hour is the event's time.

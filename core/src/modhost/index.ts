@@ -792,7 +792,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         const now = await tx.query("select status, unbound from core.connections where workspace_id = $1 and name = $2 for update", [o.ws, name]);
         const row = now.rows[0];
         if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true, reason: changed ? "app_changed" : why, ...(changed ? { problem: `Your ${registry.connection(name)?.decl.title ?? registry.connection(name)?.module.manifest.title ?? name} app changed since it was connected: Connect again` } : {}) });
-        else if (row?.status === "needs_connect" && fits && (row.unbound === true || mapped(name))) await reportStatus(tx, o.ws, name, { status: "connected" });
+        else if (row?.status === "needs_connect" && fits && (row.unbound === true || mapped(name))) await reportStatus(tx, o.ws, name, { status: "connected", how: "module" });
       });
     }
   };

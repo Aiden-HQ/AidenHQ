@@ -15,13 +15,16 @@ export type ProviderSignin = {
   connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<ConnectStart | Refusal>;
   /** Where the sign-in stands: a ChatGPT device login is polled once; Claude's pasted `code` finishes its login; otherwise the saved login is checked. */
   test(ws: WorkspaceId, id: ProviderId, code?: string): Promise<Tested | Refusal>;
+  /** A provider that worked and no longer reads connected is checked again on its saved login: one refused or failed call (the vendor's
+   *  own incident) never leaves every agent stopped until a person presses Test. Backs off from 1 to 30 minutes while it keeps failing. */
+  recheck(ws: WorkspaceId, id: ProviderId, now: number): Promise<void>;
   disconnect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<{ ok: true } | Refusal>;
   /** Saves a pasted key into the provider's vault secret and checks it; the key never comes back. */
   setKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<Tested | Refusal>;
 };
 
 /** What a provider's status reads after a check or a disconnect: the connection-status record's own words. */
-type SigninStatus = { status: "connected"; account?: string; /** A person signed in or pasted a key just now; a check of the saved one says nothing of who. */ signin?: Record<string, never> } | { status: "needs_connect"; account?: null; forget?: true } | { status: "problem"; problem: string; reason: Reason };
+type SigninStatus = ({ status: "connected"; account?: string; /** A person signed in or pasted a key just now; a check of the saved one says nothing of who. */ signin?: Record<string, never> } | { status: "needs_connect"; account?: null; forget?: true } | { status: "problem"; problem: string; reason: Reason }) & { /** When the check behind this began: older than a newer sign-in, it changes nothing. */ observedAt?: number };
 export type Checked = true | { kind: ModelErrorKind; message: string };
 export type Connected = { state: "connected"; account: string };
 
@@ -67,9 +70,10 @@ export const keyCheck = (make: (key: string) => Provider) => (key: string) => {
 };
 
 /** A check's outcome as the connection's status: connected, signed out when the provider refuses the login, otherwise failing with its words. */
-export const reportCheck = (d: Pick<ProviderSigninDeps, "report">, ws: WorkspaceId, id: string, r: Checked | { account: string }, signedIn = false) => {
-  const signin = signedIn ? { signin: {} } : {};
-  if (r === true) return d.report(ws, id, { status: "connected", ...signin });
-  if ("account" in r) return d.report(ws, id, { status: "connected", account: r.account, ...signin });
-  return d.report(ws, id, r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message, reason: r.kind === "quota" ? "http_429" : r.kind === "transient" ? "unavailable" : "check_failed" });
+export const reportCheck = (d: Pick<ProviderSigninDeps, "report">, ws: WorkspaceId, id: string, r: Checked | { account: string }, o: { observedAt?: number; signin?: Record<string, never> } = {}) => {
+  const { signin, ...at } = o;
+  const by = signin ? { signin } : {};
+  if (r === true) return d.report(ws, id, { status: "connected", ...by, ...at });
+  if ("account" in r) return d.report(ws, id, { status: "connected", account: r.account, ...by, ...at });
+  return d.report(ws, id, { ...(r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message, reason: r.kind === "quota" ? "http_429" : r.kind === "transient" ? "unavailable" : "check_failed" }), ...at });
 };

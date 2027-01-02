@@ -98,6 +98,7 @@ export function claudeSignin(d: ProviderSigninDeps) {
     );
     // No answer from the box (the launcher or Docker down) says nothing about the login: the connection keeps its state.
     if (!j.success) return refuse("signin_failed", "Claude's sign-in couldn't be checked on this server just now. Try again in a minute.");
+    if (gen !== claudeGeneration) return signedOut;
     const s = j.data;
     // What the box holds is the login: none, or one that isn't a plan's, reads as signed out.
     if (!s.loggedIn || s.authMethod !== "claude.ai") {
@@ -115,7 +116,7 @@ export function claudeSignin(d: ProviderSigninDeps) {
     const who = (s.email ?? "").slice(0, 200) || "claude";
     await d.credentials.saveSecret(CLAUDE_ACCOUNT, who);
     b.changed?.();
-    await reportCheck(d, ws, "claude", { account: who }, signedIn);
+    await reportCheck(d, ws, "claude", { account: who }, signedIn ? { signin: {} } : {});
     return { state: "connected", account: who };
   }
 

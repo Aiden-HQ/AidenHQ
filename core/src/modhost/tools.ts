@@ -11,7 +11,7 @@ import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./outbound.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { appToken, credentialFor, fairTimeout, healthOf, renewOn401 } from "./outbound.ts";
+import { appToken, credentialFor, fairTimeout, healthOf, refusedAgain, renewOn401 } from "./outbound.ts";
 import { RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
 import { CONNECTIONS_PAGE, TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./plan-check.ts";
@@ -393,7 +393,7 @@ export function createToolHost(d: Deps): ToolHost {
       const renewal = await renewOn401(d.credentials, connection, { headers: cred.headers, account: cred.account, value: cred.value }, startedAt);
       if (!("sent" in renewal)) return "refused" in renewal && r.kind === "failed" ? { ...r, unauthorized: true } : r;
       ({ r, status } = await get(renewal.sent.headers));
-      if (status === 401) await d.credentials.observe?.(connection, "unavailable", startedAt, "the API refused a renewed sign-in (401)", cred.account);
+      if (status === 401 && (await refusedAgain(d.credentials, connection, renewal, startedAt))) return r.kind === "failed" ? { ...r, unauthorized: true } : r;
     }
     if (status === undefined) return r;
     const cut = Date.now() >= startedAt + budget && !fairTimeout(budget, timeoutOf(connection));

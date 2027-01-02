@@ -3,6 +3,7 @@
 // connection, so the Settings screen and the banner read one record.
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { keyedSerial } from "../proc/index.ts";
+import { backoff } from "@aidenhq/core-sdk";
 import { reportCheck, type ProviderSignin, type ProviderSigninDeps, type Tested } from "./check.ts";
 import { chatgptSignin } from "./providers/chatgpt-signin.ts";
 import { claudeSignin } from "./providers/claude-signin.ts";
@@ -38,7 +39,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     const r = await k.check(key);
     if (r === true) {
       await d.credentials.saveSecret(k.secret, key);
-      await reportCheck(d, ws, id, r, true);
+      await reportCheck(d, ws, id, r, { signin: {} });
       return { state: "connected" };
     }
     // `key_rejected`: the key itself is wrong, so nothing is kept. A transient failure below is kept as `problem`.
@@ -49,9 +50,20 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     return refuse("signin_failed", r.message);
   }
 
+  const test: ProviderSignin["test"] = (ws, id, code) => (id === "chatgpt" ? chatgpt.test(ws) : id === "claude" ? claude.test(ws, code ?? "") : keySaves(id, () => keyTest(ws, id)));
+
+  const waits = new Map<ProviderId, { tries: number; next: number }>();
   return {
     connect: (ws, id) => (id === "chatgpt" ? chatgpt.connect(ws) : claude.connect(ws)),
-    test: (ws, id, code) => (id === "chatgpt" ? chatgpt.test(ws) : id === "claude" ? claude.test(ws, code ?? "") : keySaves(id, () => keyTest(ws, id))),
+    test,
+    async recheck(ws, id, now) {
+      const { rows } = await d.store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status in ('needs_connect', 'problem') and last_ok_at is not null", [ws, id]);
+      if (!rows.length) return void waits.delete(id);
+      const wait = waits.get(id) ?? { tries: 0, next: 0 };
+      if (wait.next > now) return;
+      waits.set(id, { tries: wait.tries + 1, next: now + backoff(wait.tries, { firstMs: 60_000, maxMs: 30 * 60_000 }) });
+      await test(ws, id);
+    },
     setKey: (ws, id, key) => keySaves(id, () => saveKey(ws, id, key)),
     async disconnect(ws, id) {
       if (id === "chatgpt") await chatgpt.disconnect(ws);
