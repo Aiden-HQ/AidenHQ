@@ -52,7 +52,7 @@ test("a run that times out once is retried by itself: the owner sees nothing, no
   expect(await notices(w)).toEqual([]);
 });
 
-for (const code of ["timeout", "tool_loop", "tools_failing", "no_reply", "no_computer"] as const) {
+for (const code of ["timeout", "tool_loop", "tools_failing", "no_reply", "no_computer", "harness_failed", "text_as_call", "no_call"] as const) {
   test(`a second ${code} parks the work and says so once`, async () => {
     const w = await start();
     const agent = await w.agent("a");
@@ -71,7 +71,7 @@ for (const code of ["timeout", "tool_loop", "tools_failing", "no_reply", "no_com
 test("a failure another run would only repeat parks at once", async () => {
   const w = await start();
   const agent = await w.agent("a");
-  w.bodies.set(agent, async () => ({ stopped: "**Failed**", unfinished: { why: "the harness failed", code: "harness_failed", cause: "failed" } }));
+  w.bodies.set(agent, async () => ({ stopped: "**Failed**", unfinished: { why: "couldn't start", code: "no_start", cause: "failed" } }));
   const task = await w.task(agent);
   await w.settled(task);
   expect(await parked(w, agent, task)).toBe(true);
@@ -171,7 +171,7 @@ for (const via of ["slack", "telegram_bot", "whatsapp"]) {
 }
 
 for (const again of ["answers", "fails the same way"] as const) {
-  test(`a person's message during the backoff starts the run at once, as its one retry: it ${again}`, async () => {
+  test(`a person's message during the backoff starts the run at once: it ${again}`, async () => {
     const w = await start();
     const agent = await w.agent("a");
     const seen: unknown[][] = [];
@@ -184,10 +184,13 @@ for (const again of ["answers", "fails the same way"] as const) {
     await w.tx((x) => comment(x, task, { body: "Use the staging copy.", by: w.owner }));
     await w.settled(task, 2);
     expect(seen[1]).toContainEqual(expect.objectContaining({ kind: "comment", body: "Use the staging copy." }));
+    // The message earned one more silent try, and only one.
+    expect(await said(w, task)).toEqual(again === "answers" ? ["Done."] : []);
+    await later(w);
+    if (again !== "answers") await w.settled(task, 3);
+    await later(w);
     expect(await said(w, task)).toEqual([again === "answers" ? "Done." : "**Timed out.**"]);
-    await later(w);
-    await later(w);
-    expect(await w.attempts(task)).toHaveLength(2);
+    expect(await w.attempts(task)).toHaveLength(again === "answers" ? 2 : 3);
     expect(await parked(w, agent, task)).toBe(again !== "answers");
   });
 }
@@ -306,7 +309,7 @@ for (const [title, state] of [
   }, 40_000);
 }
 
-test("a bad request is not the provider being down, and a chat is not retried for it", async () => {
+test("a bad request is not the provider being down; a chat waiting on its provider is answered once it works, but not a day later", async () => {
   const { l } = await providerWorld();
   const [agent, other] = [await l.agent("a"), await l.agent("b")];
   const bad = await l.task(agent);
@@ -315,7 +318,12 @@ test("a bad request is not the provider being down, and a chat is not retried fo
   await channelChat(l.q, agent, chat);
   await failsOn(l, chat, 1, "auth");
   await goodRun(l, other);
+  await l.q("update core.attempts set ended_at = ended_at - interval '25 hours' where task_id = $1", [chat]);
   expect(await recover(l)).toBe(0);
+  await l.q("update core.attempts set ended_at = ended_at + interval '25 hours' where task_id = $1", [chat]);
+  expect(await recover(l)).toBe(1);
+  await box(l, chat, 2);
+  expect(await parked(l, agent, bad)).toBe(true);
 }, 40_000);
 
 test("the Fleet Steward's parked settle task resumes the same way", async () => {
@@ -329,6 +337,41 @@ test("the Fleet Steward's parked settle task resumes the same way", async () => 
   await ends(l, await box(l, task, 2), { exit: "done", final: "Settled.", harnessSession: "s" });
   await l.settled(task, 2);
   expect((await l.attempts(task)).at(-1)?.state).toBe("done");
+}, 40_000);
+
+test("work whose computer could not reach the server goes on by itself once another run got through", async () => {
+  const { l } = await providerWorld();
+  const [agent, other] = [await l.agent("a"), await l.agent("b")];
+  const task = await l.task(agent);
+  await ends(l, await box(l, task, 1), { exit: "harness_failed", final: "", why: "could not connect", unreachable: true, harnessSession: null }, { calls: 0 });
+  await l.settled(task);
+  expect(await recover(l)).toBe(0);
+  await goodRun(l, other);
+  expect(await recover(l)).toBe(1);
+}, 40_000);
+
+test("a stall after the person's new message is that message's first: it resumes unsaid", async () => {
+  const { l } = await providerWorld();
+  const agent = await l.agent("a");
+  const task = await l.task(agent);
+  const stall = async (n: number) => {
+    const b = await box(l, task, n);
+    await l.q("update core.sandboxes set stop_reason = 'progress' where id = $1", [b.id]);
+    await ends(l, b, { exit: "stopped", final: "", harnessSession: "t" }, { calls: 1, stalled: "no progress for 35 min" });
+    await l.settled(task, n);
+    return parked(l, agent, task);
+  };
+  const again = async () => {
+    await l.q("update core.pending set due_at = now() where task_id = $1", [task]);
+    await l.core.pass();
+  };
+  expect(await stall(1)).toBe(false);
+  await again();
+  expect(await stall(2)).toBe(true);
+  await l.tx((x) => comment(x, task, { body: "Try the other branch.", by: l.owner }));
+  expect(await stall(3)).toBe(false);
+  await again();
+  expect(await stall(4)).toBe(true);
 }, 40_000);
 
 test("a stall none of whose calls reached the provider does not count toward giving up on the second one", async () => {

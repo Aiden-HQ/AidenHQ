@@ -1003,6 +1003,13 @@ for (const row of [
     expect(loadSession(state)).toBe(row.session);
   });
 
+test("a turn whose last message came before its last call says so: the message is no answer", async () => {
+  const { result } = await turn({ FAKE_CODEX_MODE: "interim" }, scripted([]).inbox);
+  expect(result).toMatchObject({ exit: "done", final: "Let me check.", interim: true });
+  const answered = await turn({ FAKE_CODEX_MODE: "steer", FAKE_CODEX_STEERS: "0", FAKE_CODEX_HOLD_MS: "50" }, scripted([]).inbox);
+  expect(answered.result.interim).toBeUndefined();
+});
+
 test("an interrupted turn with no error keeps its thread and is marked interrupted; one carrying an error stays a failure", async () => {
   const clean = await turn({ FAKE_CODEX_MODE: "interrupted" }, scripted([]).inbox, "thr-1");
   expect(clean.result).toMatchObject({ exit: "failed", final: "the turn ended interrupted", session: "thr-1", interrupted: true });
