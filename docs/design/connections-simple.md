@@ -44,16 +44,24 @@ bot is never shared (a bot token is the app's one install in a workspace), so ad
 7. **An outage is not a sign-out.** A token refresh that has run out and that the vendor can't answer (502, 503, 504 or a
    timeout) is retried three times within one ~18 s budget, then reads "<vendor> is unavailable"; a token not yet run out is
    refreshed with one attempt, then keeps serving, so a caller's deadline isn't spent. A refresh is refused (the owner
-   reconnects) only on `invalid_grant`, `invalid_client` or `unauthorized_client`; the last two mark the sign-in app refused,
-   whose tile asks to fix the app's settings. Any other answer (another 4xx, a 429, an answer that can't be read) is the vendor
+   reconnects) only on `invalid_grant`, `invalid_client`, `unauthorized_client` or the names Slack and GitHub give the same
+   refusals (`REFUSED_CODES` in `oauth.ts`); those naming the client mark the sign-in app refused, whose tile asks to fix the app's settings. Any other answer (another 4xx, a 429, an answer that can't be read) is the vendor
    being unavailable, and a new refresh token in an unreadable answer is still kept.
 8. **Health comes from real use.** Every vendor exchange (an agent's read, a write's send, a module's credentialed
    `http.fetch`, a probe) tells the connection's health in `outbound.ts`'s terms: any answer (a 429 rate limit included) is healthy, a 5xx, 408 or no
    answer within the connection's own time is unavailable, and a caller's end is no evidence. One unavailable exchange is a blip and changes nothing: the connection reads "Not answering" only once two in a row found no answer with no answer between (counted in memory per connection, so a restart forgets it; any answer resets it). A refused sign-in (unauthorized) is never counted: it asks for a reconnect at once. A 401 renews the exact credential
-   sent, once, under its account lock: a read goes again with the replacement, a write never does. An unavailable vendor reads
+   sent, once, under its account lock: a read goes again with the replacement, a write never does. A key or token that can't be
+   renewed is sent once more by a read, and only its second 401 asks for a reconnect. An unavailable vendor reads
    "Not answering, retrying" (no Reconnect); the minute pass rechecks it four at a time, 30 s each, backing off 1 to 30 minutes.
    After 24 hours it reads "Not answering" under Needs you, and the owner is told once per outage; after that it shows on the Connections page alone. A saved token or a refresh is
-   never proof it is back: a probe, an MCP tool list, an adapter's pairing or a real call is.
+   never proof it is back: a probe, an MCP tool list, an adapter's pairing or a real call is, and for an HTTP connection with no
+   probe of its own, any answer from its address.
+9. **Only the vendor ends a sign-in.** What is ours never asks for one again. A module that was refused and loads again gives its
+   connections back as the saved sign-ins leave them. A refused sign-in is checked again on the same backoff as a problem, so one the
+   vendor takes again comes back by itself, for the connections that borrow it too; the chosen model provider's saved login is
+   checked every 5 minutes while it doesn't read connected. A saved sign-in is bound to its address, tenant, app and the connections that
+   borrow it (`credentials.ts`), and never to its scopes: an official module's update may add a scope, a host or a borrowing
+   connection. An address, tenant or sign-in app that a setting changed, or a local or third-party module whose borrowing connections changed, needs a new one.
 
 A fresh install shows each vendor with its honest path: "Sign in" where possible, else "Create a small app" with the
 manifest link, with the organisation pre-selected from the email domain when listed. Nothing is required to reach Aiden.

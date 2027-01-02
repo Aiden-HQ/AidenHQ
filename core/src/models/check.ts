@@ -14,6 +14,9 @@ export type ProviderSignin = {
   connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<ConnectStart | Refusal>;
   /** Where the sign-in stands: a ChatGPT device login is polled once; Claude's pasted `code` finishes its login; otherwise the saved login is checked. */
   test(ws: WorkspaceId, id: ProviderId, code?: string): Promise<Tested | Refusal>;
+  /** A provider that worked and no longer reads connected is checked again on its saved login: one refused or failed call (the vendor's
+   *  own incident) never leaves every agent stopped until a person presses Test. */
+  recheck(ws: WorkspaceId, id: ProviderId): Promise<void>;
   disconnect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<{ ok: true } | Refusal>;
   /** Saves a pasted key into the provider's vault secret and checks it; the key never comes back. */
   setKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<Tested | Refusal>;

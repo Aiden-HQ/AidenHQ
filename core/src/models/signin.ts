@@ -49,9 +49,15 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     return refuse("signin_failed", r.message);
   }
 
+  const test: ProviderSignin["test"] = (ws, id, code) => (id === "chatgpt" ? chatgpt.test(ws) : id === "claude" ? claude.test(ws, code ?? "") : keySaves(id, () => keyTest(ws, id)));
+
   return {
     connect: (ws, id) => (id === "chatgpt" ? chatgpt.connect(ws) : claude.connect(ws)),
-    test: (ws, id, code) => (id === "chatgpt" ? chatgpt.test(ws) : id === "claude" ? claude.test(ws, code ?? "") : keySaves(id, () => keyTest(ws, id))),
+    test,
+    async recheck(ws, id) {
+      const { rows } = await d.store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status in ('needs_connect', 'problem') and last_ok_at is not null", [ws, id]);
+      if (rows.length) await test(ws, id);
+    },
     setKey: (ws, id, key) => keySaves(id, () => saveKey(ws, id, key)),
     async disconnect(ws, id) {
       if (id === "chatgpt") await chatgpt.disconnect(ws);

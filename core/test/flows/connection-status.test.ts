@@ -702,6 +702,10 @@ describe("model provider sign-in", () => {
     answer = { kind: "auth", message: "the key was rejected" };
     await check();
     expect((await providerView(c, "openrouter"))?.view.state).toBe("needs_reconnect");
+    // The key the vendor refused once and takes again is back with nobody pressing Test.
+    answer = true;
+    await p.signin({ keys: { openrouter: { secret: "openrouter_key", check: async () => answer } } })(c.w.core.store).recheck(c.w.ws, "openrouter");
+    expect((await providerView(c, "openrouter"))?.view.state).toBe("connected");
   });
 
   test("a pasted provider key is saved where the provider reads it, checked, and never echoed", async () => {

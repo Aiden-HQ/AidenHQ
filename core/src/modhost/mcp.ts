@@ -4,7 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import type { Credentials, Sent } from "./outbound.ts";
-import { credentialFor, fairTimeout, healthOf, renewOn401 } from "./outbound.ts";
+import { credentialFor, fairTimeout, healthOf, refusedAgain, renewOn401 } from "./outbound.ts";
 import type { Health } from "./status.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
@@ -404,18 +404,18 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         // The session may be bound to the refused credential: the next request opens a new one.
         drop();
         // Held to this call's own deadline and end, like everything else it waits on.
-        const renewal = await bounded(renewOn401(d.credentials, connection, refused, startedAt));
-        const renewed = renewal && "sent" in renewal ? renewal.sent : undefined;
+        const resend = !o.write || r.kind === "not_sent";
+        const renewal = await bounded(renewOn401(d.credentials, connection, refused, startedAt, resend ? {} : { confirmed: true }));
         // Otherwise: a refusal is recorded as the sign-in's end, and a write's kept 401 (it may have acted) says nothing more.
-        if (renewed && !ended() && (!o.write || r.kind === "not_sent")) {
-          auth = renewed.headers;
-          cred = renewed;
+        if (renewal && "sent" in renewal && !ended() && resend) {
+          auth = renewal.sent.headers;
+          cred = renewal.sent;
           for (const v of secretsOf(auth)) secrets.add(v);
           r = await once();
           const again = (r.kind === "http" && r.status === 401) || unopened?.status === 401;
-          health = again ? "unavailable" : healthOfOutcome(r);
+          if (!again) health = healthOfOutcome(r);
           // A sign-in refused right after it was renewed is the vendor failing: a read reads it as a failure to retry.
-          if (again && !o.write) r = { kind: "lost", why: "the vendor refused a sign-in it had just renewed: try again later" };
+          else if (!(await refusedAgain(d.credentials, connection, renewal, startedAt)) && !o.write) r = { kind: "lost", why: "the vendor refused a sign-in it had just renewed: try again later" };
         } else if (renewal && "outage" in renewal && !o.write) r = { kind: "lost", why: `the sign-in can't be renewed now: ${renewal.outage}` };
       } else health = healthOfOutcome(r);
       let out: McpOutcome;

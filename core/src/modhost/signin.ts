@@ -18,8 +18,9 @@ import type { Vault } from "./moddb.ts";
 import { onDemandServices } from "./services.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, sameIssuer, SignInError, SignInUnavailable, type Client, type Pair, type StoredToken } from "./oauth.ts";
-import { CONNECTIONS_PAGE, hasSettingRef } from "./connection.ts";
+import { CONNECTIONS_PAGE, hasSettingRef, type ResolvedConnection } from "./connection.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
+import { healthOf } from "./outbound.ts";
 import { hostMatches } from "../../sdk/src/setting-checks.ts";
 import { redirectOf, resolveRoute, type Route } from "./route.ts";
 import { hasUnavailableBlip, reportOutages, reportStatus } from "./status.ts";
@@ -80,8 +81,9 @@ export type Signin = {
   resumeSignins(o?: { only?: string[]; /** Names already checked this pass; added to as each is checked. */ checked?: Set<string> }): Promise<{ resumed: string[]; retry: string[] }>;
   /** Asks each adapter connection still `needs_connect` whether its adapter is signed in already (a carried session): those that are read connected. Returns them. */
   attestAdapters(o?: { checked?: Set<string> }): Promise<string[]>;
-  /** The minute pass's recovery: problem rows that worked once, or whose vendor stopped answering, get the normal check again,
-   *  at most `RECHECK_POOL` at a time, each within `RECHECK_MS`, backing off while it keeps failing. Returns the names checked. */
+  /** The minute pass's recovery: problem rows that worked once, or whose vendor stopped answering, and sign-ins a vendor refused
+   *  (it may take them again: an incident of its own refuses good ones) get the normal check again, at most `RECHECK_POOL` at a time,
+   *  each within `RECHECK_MS`, backing off while it keeps failing. Returns the names checked. */
   recheckProblems(o?: { skip?: ReadonlySet<string>; now?: number }): Promise<string[]>;
   /** Tells the owner of each vendor that has not answered for a day, once a day. Returns the connections asked about. */
   reportOutages(o: { now: number }): Promise<string[]>;
@@ -252,7 +254,15 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     if (!conn) return false;
     const { decl: c, auth } = conn;
     if (c.health || c.transport.kind === "mcp" || c.transport.kind === "adapter") return true;
-    return !outage && auth.kind !== "none" && auth.kind !== "credential";
+    return outage ? c.transport.kind === "http" : auth.kind !== "none" && auth.kind !== "credential";
+  };
+  // An HTTP connection with no probe of its own, read as its vendor not answering: any answer from its address, whatever it says, ends
+  // that. Sent without the credential, so it proves nothing else.
+  const backUp = async ({ name, decl, endpoint, timeoutMs }: ResolvedConnection, b: Bounds): Promise<boolean> => {
+    if (decl.transport.kind !== "http" || decl.health || !endpoint || !URL.canParse(endpoint)) return false;
+    if (!(await d.store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and outage_since is not null", [d.ws, name])).rowCount) return false;
+    const r = await d.net.request(new URL(endpoint), { method: "HEAD", headers: {}, timeoutMs: b.timeoutMs ?? timeoutMs, maxBytes: 1024, ...(b.signal ? { signal: b.signal } : {}) }).catch(() => undefined);
+    return r !== undefined && healthOf(r.status) !== "unavailable";
   };
 
   const startDevice = async (t: Target, account: string, groups?: string[]): Promise<StartResult | Refusal> => {
@@ -523,7 +533,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const bounds = { ...o.bounds, observedAt: probeAt };
     const probed = c.health ? await d.probe(connection, c.health.tool, c.health.args ?? {}, { ...bounds, probe: true }) : undefined;
     const pinged = c.health ? undefined : c.transport.kind === "mcp" && d.ping ? await d.ping(connection, bounds) : undefined;
-    const answered = probed ? probed.kind === "ok" || (probed.kind === "failed" && probed.answered) : pinged === "ok";
+    const reached = !probed && !pinged && (await backUp(r, bounds));
+    const answered = probed ? probed.kind === "ok" || (probed.kind === "failed" && probed.answered) : pinged === "ok" || reached;
     // A bounded check cut off at its deadline has no answer: retry it rather than read the cut-off as the vendor's failure.
     if (!answered && (o.bounds?.signal?.aborted === true || (o.bounds?.timeoutMs !== undefined && Date.now() - probeAt >= o.bounds.timeoutMs))) {
       return { ok: false, problem: `${connection} did not answer within the check's deadline`, fix: RETRYING, waiting: true };
@@ -557,7 +568,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         return { ok: false, problem: typeof row.problem === "string" ? row.problem : `${connection} is not working`, fix: "its module clears this when it works again" };
       }
     }
-    await d.creds.setStatus(connection, "connected", undefined, { observedAt: probeAt, keepOutages: true, ...only });
+    await d.creds.setStatus(connection, "connected", undefined, { observedAt: probeAt, keepOutages: true, ...only, ...(reached ? { selfOnly: true as const } : {}) });
     return { ok: true };
   };
   // One check within `timeoutMs`: the probe gets the deadline and an abort at it.
@@ -850,11 +861,17 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     async recheckProblems(o: { skip?: ReadonlySet<string>; now?: number } = {}) {
       const now = o.now ?? Date.now();
       const { rows } = await d.store.pool.query(
-        "select name, outage_since is not null as outage from core.connections where workspace_id = $1 and status = 'problem' and (last_ok_at is not null or outage_since is not null) order by name",
+        `select c.name, c.status = 'needs_connect' as signed_out, c.outage_since is not null as outage from core.connections c
+          where c.workspace_id = $1 and ((c.status = 'problem' and (c.last_ok_at is not null or c.outage_since is not null))
+             or (c.status = 'needs_connect' and c.last_ok_at is not null and not c.unbound
+                 and exists (select 1 from core.connection_accounts a where a.workspace_id = c.workspace_id and a.connection = c.name and a.is_default)))
+          order by c.name`,
         [d.ws],
       );
       const live = new Set(rows.map((r) => z.string().parse(r.name)));
       for (const name of backoff.keys()) if (!live.has(name)) backoff.delete(name);
+      // A sign-in the vendor accepts again is back for every connection that sends it, as after a Test.
+      const signedOut = new Set(rows.flatMap((r) => (r.signed_out === true ? [z.string().parse(r.name)] : [])));
       const due = rows.flatMap((r) => {
         const name = z.string().parse(r.name);
         if (o.skip?.has(name) || !provable(name, r.outage === true) || (backoff.get(name)?.next ?? 0) > now) return [];
@@ -864,7 +881,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const queue = [...due];
       const one = async (name: string) => {
         try {
-          const r = await boundedCheck(name, RECHECK_MS, { selfOnly: true });
+          const r = await boundedCheck(name, RECHECK_MS, signedOut.has(name) ? {} : { selfOnly: true });
           if (r.ok) backoff.delete(name);
           else {
             const step = Math.min((backoff.get(name)?.step ?? -1) + 1, BACKOFF_MIN.length - 1);

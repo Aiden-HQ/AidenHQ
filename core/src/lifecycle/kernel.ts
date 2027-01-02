@@ -215,7 +215,7 @@ export async function runKernel(env: Env): Promise<void> {
   const lifecycle = createLifecycle(lcStore, release);
 
   const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
-  const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""), now: Date.now });
+  const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""), now: Date.now, held: () => !lifecycle.isOpen() });
   // Claude on the owner's plan runs in the launcher's claude box, so it is offered only where the launcher runs computers.
   const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
   const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
@@ -464,9 +464,10 @@ export async function runKernel(env: Env): Promise<void> {
       // A key the install was given (seeded, or imported into the vault) that nothing has checked yet: checked here, so
       // the team starts on it without anyone pressing Test.
       const worked = async () => (await core.store.pool.query(`select ${modelHasWorked("$1::uuid")} as worked`, [ws])).rows[0]?.worked === true;
-      // A check that fails (the provider not answering) is made again until a model works.
+      // A check that fails (the provider not answering) is made again until a model works; from then on, the chosen provider's while
+      // its saved login reads refused or failing.
       const checkKey = async () => {
-        if (await worked()) return clearInterval(keyRecheck);
+        if (await worked()) return provider(core.store).recheck(ws, chosen().provider);
         if (keyed && vault.get(keyed.secret)) await provider(core.store).test(ws, "openrouter");
       };
       const failed = (err: unknown) => log("the saved model key could not be checked", { err });

@@ -8,7 +8,7 @@ import { closeSignin, setup } from "../signin-world.ts";
 // A connection's health comes from real use: every vendor exchange says whether the vendor answered. Not answering opens an
 // outage (`problem` with when it began) once two exchanges in a row found no answer, and the next answer clears it (and the
 // count); a single failed call among answered ones is a blip and changes nothing; only a refused sign-in asks for a reconnect; a 401
-// renews the exact credential sent once, and a write is never sent twice.
+// renews the exact credential sent once (one that can't be renewed is asked about once more), and a write is never sent twice.
 
 afterEach(closeSignin);
 
@@ -18,9 +18,9 @@ const ref = (ws: WorkspaceId) => ({ ws, agent: AgentId.parse(randomUUID()), task
 async function connected(name = "sgn-dyn") {
   const s = await setup({ kernelCredentials: true });
   const ws = s.w.ws;
-  const put = async (c: string) => {
+  const put = async (c: string, renewable = true) => {
     const t = s.v.seed();
-    await s.w.host.credentials.put(c, "default", { access_token: t.access_token, refresh_token: t.refresh_token, client_id: "client-test", token_endpoint: `${s.v.base}/token`, expires_at: Date.now() + 3_600_000 });
+    await s.w.host.credentials.put(c, "default", { access_token: t.access_token, ...(renewable ? { refresh_token: t.refresh_token } : {}), client_id: "client-test", token_endpoint: `${s.v.base}/token`, expires_at: Date.now() + 3_600_000 });
     return t.access_token;
   };
   const token = await put(name);
@@ -160,6 +160,34 @@ test("a 401 whose refresh is refused asks for a reconnect", async () => {
   expect(await c.row()).toMatchObject({ status: "needs_connect", outage_since: null });
 });
 
+test("a token that can't be renewed asks for a reconnect only when the vendor refuses it twice", async () => {
+  const c = await connected();
+  const token = await c.put("sgn-dyn", false);
+  let refusals = 1;
+  c.s.v.cfg.mcp = (r) => (r.token === token && r.method === "tools/call" && refusals-- > 0 ? { status: 401 } : undefined);
+  expect(await c.read()).toMatchObject({ kind: "ok" });
+  expect(await c.row()).toMatchObject({ status: "connected" });
+  refusals = Infinity;
+  expect(await c.read()).toMatchObject({ kind: "failed", unauthorized: true });
+  expect(await c.row()).toMatchObject({ status: "needs_connect" });
+});
+
+test("a sign-in the vendor takes again comes back by itself, with the connections that borrow it", async () => {
+  const c = await connected("sgn-lend");
+  c.s.v.cfg.mcp = () => ({ status: 401 });
+  c.s.v.cfg.revoked = true;
+  await c.read("sgn-lend");
+  expect([await c.row("sgn-lend"), await c.row("sgn-use")]).toMatchObject([{ status: "needs_connect" }, { status: "needs_connect" }]);
+  const now = Date.now();
+  // Only the one that holds the sign-in is asked about; never one that was never signed in to.
+  expect(await c.s.w.host.signin.recheckProblems({ now })).toEqual(["sgn-lend"]);
+  expect(await c.row("sgn-lend")).toMatchObject({ status: "needs_connect" });
+  delete c.s.v.cfg.mcp;
+  c.s.v.cfg.revoked = false;
+  await c.s.w.host.signin.recheckProblems({ now: now + 61_000 });
+  expect([await c.row("sgn-lend"), await c.row("sgn-use")]).toMatchObject([{ status: "connected", problem: null }, { status: "connected", problem: null }]);
+});
+
 test("a 401 whose refresh is not answered, or a renewed sign-in refused again, is the vendor failing", async () => {
   const c = await connected();
   c.s.v.cfg.mcp = (r) => (r.method === "tools/call" ? { status: 401 } : undefined);
@@ -197,10 +225,15 @@ test("a check never offers a reconnect for an outage, and a saved token is no pr
   const c = await connected();
   await c.put("sgn-lend");
   await c.s.w.q("update core.connections set status = 'problem', problem = 'not answering', outage_since = now(), last_ok_at = now() where workspace_id = $1 and name = 'sgn-use'", [c.s.w.ws]);
-  // An HTTP route with no probe: only its next real call can show it is back.
+  // An HTTP route with no probe of its own: its address answering, whatever it says, is what shows it is back.
+  c.s.v.cfg.apiStatus = 503;
+  const now = Date.now();
   expect(await c.s.w.host.signin.check("sgn-use")).toMatchObject({ ok: false, outage: true, fix: "it is retried by itself; no need to reconnect" });
+  expect(await c.s.w.host.signin.recheckProblems({ now })).toEqual(["sgn-use"]);
   expect(await c.row("sgn-use")).toMatchObject({ status: "problem", outage_since: expect.any(Date) });
-  expect(await c.s.w.host.signin.recheckProblems()).toEqual([]);
+  c.s.v.cfg.apiStatus = 404;
+  await c.s.w.host.signin.recheckProblems({ now: now + 61_000 });
+  expect(await c.row("sgn-use")).toMatchObject({ status: "connected", outage_since: null });
 });
 
 test("a hung vendor never holds up another's recovery", async () => {

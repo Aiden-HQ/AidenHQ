@@ -91,7 +91,7 @@ const boardLibrary = (): BoardOpts["library"] => {
 const BOARD_PARTS: Pick<BoardOpts, "models" | "boxProof" | "provider"> = {
   models: { catalog: () => "cold" },
   boxProof: { release: "test", ask: async () => ({ notConfigured: true, proofs: [] }), results: async () => [] },
-  provider: () => ({ connect: refusedProvider, test: refusedProvider, disconnect: refusedProvider, setKey: refusedProvider }),
+  provider: () => ({ connect: refusedProvider, test: refusedProvider, disconnect: refusedProvider, setKey: refusedProvider, recheck: async () => undefined }),
 };
 // A module host for a Board world: over `official` (a folder of fixture modules), else over an empty folder.
 export function boardHost(official?: string): Omit<ModuleHostOpts, "ws" | "checkSecret"> {

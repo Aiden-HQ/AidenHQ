@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { canonicalJson } from "@aidenhq/core-sdk";
+import { canonicalJson, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -128,9 +128,13 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const tenant = Object.keys(h).length ? createHash("sha256").update(canonicalJson(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined;
     return { endpoint: c.endpoint, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}), auth: kind };
   };
-  // Each borrower's name, address, tenant and declared hosts; undefined when the lender has none.
-  const borrowerTuples = (connection: string) => {
-    const others = borrowers(connection).slice(1);
+  // Each borrower's name, address, tenant and declared hosts; undefined when the lender has none. An official module's borrowers
+  // ship in the release that makes this check, so its update never asks for a new sign-in: only one whose address or headers a
+  // setting can move counts (`all`: every one, as the folded shape held them).
+  const movable = (c: Connection | undefined) => hasSettingRef(JSON.stringify([c?.transport, c?.hosts]));
+  const borrowerTuples = (connection: string, all = false) => {
+    const shipped = (n: string) => connOf(n)?.module.tier === "official" && !movable(connOf(n)?.module.manifest.connections?.[n]);
+    const others = borrowers(connection).slice(1).filter((n) => all || !shipped(n));
     return others.length ? others.map((n) => [n, destination(n).endpoint ?? "", destination(n).tenant ?? "", ...[...(connOf(n)?.hosts ?? [])].sort()]).sort() : undefined;
   };
   // What the borrowing connections add to the lender's destination: their names, addresses, tenant headers and declared
@@ -157,7 +161,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // A saved token with the borrower fingerprint folded into the lender's tenant fits only while that hash still matches.
   const folded = (connection: string): Binding | undefined => {
     const own = destination(connection);
-    const where = borrowerTuples(connection);
+    const where = borrowerTuples(connection, true);
     if (!where || !own.endpoint) return undefined;
     return { ...own, tenant: createHash("sha256").update(JSON.stringify([own.tenant ?? "", where])).digest("hex") };
   };
@@ -169,8 +173,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     if (auth.kind !== "none" && auth.kind !== "pairing" && auth.kind !== "oauth" && tooShort(t.access_token)) return "miss";
     if (t.endpoint !== own.endpoint || t.resource !== own.resource || t.auth !== own.auth || appChanged(connection, t)) return "miss";
     const want = borrowerFingerprint(connection);
-    if (want === undefined) return t.tenant === own.tenant && t.borrowers === undefined ? "bound" : "miss";
-    if (t.borrowers !== undefined) return t.tenant === own.tenant && t.borrowers === want ? "bound" : "miss";
+    if (t.tenant === own.tenant && (want === undefined || t.borrowers === want)) return "bound";
+    if (t.borrowers !== undefined) return "miss";
     // A folded tenant names the same destination when its hash still matches; the read restamps it in the current shape.
     const was = folded(connection);
     if (was && t.tenant === was.tenant) return "legacy";
@@ -284,11 +288,11 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // One refresh per (connection, account): one in flight in this process, and across processes the advisory lock with
   // the token read again from the database under it, so a refresh never races another or overwrites a newer sign-in.
   // `force`: the vendor answered 401 to `rejected`; a token other than it under the lock is the replacement, and otherwise it is
-  // refreshed whatever its expiry (with no refresh token, the refusal is the sign-in's end). "refused": the sign-in lapsed now;
+  // refreshed whatever its expiry (with no refresh token it comes back as it is, and a `confirmed` refusal is the sign-in's end). "refused": the sign-in lapsed now;
   // "missing": nothing usable is saved (or the kernel is held), which says nothing of the vendor.
   type Flight = StoredToken | "refused" | "missing";
   const flights = new Map<string, Promise<Flight>>();
-  const refreshOnce = async (connection: string, account: string, force?: { rejected: string }): Promise<Flight> => {
+  const refreshOnce = async (connection: string, account: string, force?: { rejected: string; confirmed?: true | undefined }): Promise<Flight> => {
     const key = flightKey(d.ws, connection, account);
     if (!force) {
       const running = flights.get(key);
@@ -314,7 +318,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         if (!force && (!t.expires_at || t.expires_at - REFRESH_AHEAD_MS > Date.now())) return t;
         // No refresh token: the access token serves until it runs out (or the vendor refuses it), then the owner connects again.
         if (!t.refresh_token) {
-          if (!force && t.expires_at && t.expires_at > Date.now()) return t;
+          if (force ? !force.confirmed : t.expires_at && t.expires_at > Date.now()) return t;
           await lapsed(connection, account, tx, force ? "the vendor refused its key or token (401)" : "its token ran out and it has no refresh token", { observedAt, reason: force ? "unauthorized" : "no_refresh_token", ...(force ? { refused: true as const } : {}) });
           return "refused";
         }
@@ -454,7 +458,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (kind === "none" || kind === "pairing" || kind === "secret_map") return { local: true };
       let got: Flight;
       try {
-        got = await refreshOnce(connection, b.account, { rejected: b.rejected });
+        got = await refreshOnce(connection, b.account, { rejected: b.rejected, confirmed: b.confirmed });
       } catch (err) {
         if (err instanceof SignInUnavailable) return { outage: err.message };
         throw err;
@@ -463,7 +467,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (got === "missing") return { local: true };
       const cred = credentialOf(connection, b.account, got);
       const sent = kind === "path_token" ? { headers: {}, account: b.account, value: cred.value } : sentOf(b.connection, cred);
-      return sent ? { sent } : { local: true };
+      return sent ? { sent, ...(got.access_token === b.rejected ? { same: true as const } : {}) } : { local: true };
     },
     async pathToken(b) {
       const cred = await get(b.connection, b.account);

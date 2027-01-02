@@ -16,7 +16,7 @@ import { entryField, readModuleSecret } from "./module-secrets.ts";
 import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import { TIER } from "./module.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
-import { appToken, credentialFor, fairTimeout, healthOf, renewOn401, type Credentials, type Sent } from "./outbound.ts";
+import { appToken, credentialFor, fairTimeout, healthOf, refusedAgain, renewOn401, type Credentials, type Sent } from "./outbound.ts";
 import { redactor, secretsOf } from "./redact.ts";
 import { HostRefused, HostUnauthorized, type HostFn, type LiveCall } from "./workers.ts";
 import { errText } from "../kinds/index.ts";
@@ -402,20 +402,24 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         r = await prepared(d, call, a, owner);
         answer = await send(r);
       }
-      // A credentialed request here only reads, so one refused by the vendor is sent once more with the renewed sign-in; a
-      // renewed one refused again is the vendor failing, not the sign-in.
+      // A credentialed request here only reads, so one refused by the vendor is sent once more with the renewed sign-in (or the
+      // same one, when it can't be renewed: refused twice, it is dead); a renewed one refused again is the vendor failing.
       const renewal = r.signIn && healthOf(answer.status) === "rejected" ? await renewOn401(d.credentials, r.signIn.connection, r.signIn.sent, startedAt) : undefined;
       // Not renewed for an outage of the token endpoint: a failure the module retries, never a sign-in it must ask for.
       if (renewal && "outage" in renewal) throw new Error(`the vendor refused the sign-in and it can't be renewed now: ${renewal.outage}`);
       // A refused renewal proves the sign-in is dead: the module still gets its 401, and a failed probe reports the refusal.
       if (renewal && "refused" in renewal) call.unauthorized = true;
-      const renewed = renewal && "sent" in renewal ? renewal.sent : undefined;
-      if (r.signIn && renewed) {
+      if (r.signIn && renewal && "sent" in renewal) {
+        const { connection } = r.signIn;
+        const renewed = renewal.sent;
         // The replacement for the same account the request went as; a path token sits in the path, so that request is made again.
-        r = r.token !== undefined ? await prepared(d, call, a, owner) : { ...r, headers: { ...r.headers, ...renewed.headers }, redact: [...(r.redact ?? []), ...secretsOf(renewed.headers)], signIn: { connection: r.signIn.connection, sent: renewed } };
+        r = r.token !== undefined ? await prepared(d, call, a, owner) : { ...r, headers: { ...r.headers, ...renewed.headers }, redact: [...(r.redact ?? []), ...secretsOf(renewed.headers)], signIn: { connection, sent: renewed } };
         answer = await send(r);
         if (healthOf(answer.status) === "rejected") {
-          await seen(r, "unavailable", `the vendor refused a renewed sign-in (${answer.status})`);
+          if (await refusedAgain(d.credentials, connection, renewal, startedAt)) {
+            call.unauthorized = true;
+            return answer;
+          }
           throw new Error(`the vendor refused a sign-in it had just renewed (${answer.status}): try again later`);
         }
       }
