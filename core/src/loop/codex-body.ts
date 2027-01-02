@@ -19,7 +19,7 @@ import { scheduled } from "./scheduled.ts";
 import { resultText } from "../tool-text/index.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence, head } from "./fence.ts";
-import { emptyContinue, leaksMarkup, MARKUP_CONTINUE, NO_REPLY } from "./parse.ts";
+import { EMPTY_CONTINUE, leaksMarkup, MARKUP_CONTINUE, NO_REPLY } from "./parse.ts";
 import { runProof } from "./proof.ts";
 import { searchesWeb } from "./web.ts";
 import { sideCall } from "./tools/side.ts";
@@ -341,7 +341,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         if (out.code === "no_reply" && emptyTries < CONTINUE_TRIES) {
           emptyTries++;
           carried = carryOf(state, steps);
-          continueWith(emptyContinue(chat));
+          continueWith(EMPTY_CONTINUE);
           continue;
         }
         const code = out.code ?? "failed";
