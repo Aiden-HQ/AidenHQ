@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { refuse } from "../../src/kinds/index.ts";
 import { sourcesRetention } from "../../src/sources/index.ts";
@@ -140,24 +139,6 @@ test("a history walk past PASS_MS ends unfinished with its cursor kept, and the 
     expect(v.log.slice(seen).filter((l) => l.includes(":history:"))[0]).toContain('"page":"1"');
     expect((await s.scope()).state).toBe("live");
     expect((await s.w.q("select ts from src_test.message order by ts")).map((r) => String(r.ts))).toEqual(["old1", "old2", "old3"]);
-  }), 30_000);
-
-test("a scope an engine run held before every pass was claimed is given back by the migration, and its run ends", () =>
-  run({}, async (s) => {
-    await s.connect();
-    await s.idle();
-    const task = randomUUID();
-    const attempt = randomUUID();
-    await s.w.db.owner.pool.query("insert into absurd.t_runs (task_id, task_name, params, state, attempts, max_attempts, last_attempt_run) values ($1, 'source', '{}'::jsonb, 'running', 1, 5, $2)", [task, attempt]);
-    await s.w.db.owner.pool.query("insert into absurd.r_runs (run_id, task_id, attempt, state, claimed_by, claim_expires_at, available_at) values ($1, $2, 1, 'running', 'test', now() + interval '1 hour', now())", [attempt, task]);
-    await s.w.q("update core.source_scopes set live_run = $1, live_until = null where workspace_id = $2 and source = 'test' and account = 'acct' and scope = 'c1'", [task, s.w.ws]);
-    // Such a claim never expires: only the migration gives it back.
-    await s.api.due();
-    expect((await s.scope()).live_run).toBe(task);
-    await s.w.db.owner.pool.query(readFileSync(new URL("../fixtures/squashed-migrations/202612112300_source_passes_claimed.sql", import.meta.url), "utf8"));
-    expect((await s.w.q("select state from absurd.t_runs where task_id = $1", [task]))[0]?.state).toBe("cancelled");
-    expect((await s.scope()).live_run).toBeNull();
-    await s.nextPass();
   }), 30_000);
 
 test("every pass runs from the scheduler with no engine run, and the sweep releases its claim only once it expires", () =>

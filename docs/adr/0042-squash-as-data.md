@@ -26,7 +26,7 @@ that code. Every later squash would have written and deleted the same rule again
 - A later squash is the script's output: no runner code changes.
 - `core/test/updater/ledger.test.ts` proves the old chain and the baseline build the same schema, rows and database ACL, and an
   install on `<release>` taking the baseline. The fixture and those tests go once every promoted release's `min_from` is at or
-  after the squash release.
+  after the squash release (done 2027-01-02, with core-2026.12.30 a required stop); the next squash brings them back from that stop.
 
 ## Supersedes
 

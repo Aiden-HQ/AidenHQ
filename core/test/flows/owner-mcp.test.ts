@@ -230,24 +230,24 @@ test("change_settings through MCP is the owner's own save, and a stale base is r
   const x = await plain();
   const rowOf = async () => {
     const s = z.object({ rows: z.array(z.object({ key: z.string(), rev: z.number(), value: z.unknown() }).loose()) }).parse((await x.call("GET", "/api/settings", { input: { scope: "core" } })).body);
-    const r = s.rows.find((v) => v.key === "setting:instance_name");
-    if (!r) throw new Error("no instance_name row");
+    const r = s.rows.find((v) => v.key === "setting:time_format");
+    if (!r) throw new Error("no time_format row");
     return r;
   };
   const base = (await rowOf()).rev;
-  const change = (value: string) => ({ changes: [{ subject: { kind: "setting", key: "instance_name" }, value, base }] });
-  const saved = await x.data("change_settings", change("Lab"));
-  expect(saved).toMatchObject({ rev: { "setting:instance_name": expect.any(Number) } });
-  expect(await rowOf()).toMatchObject({ value: "Lab" });
+  const change = (value: string) => ({ changes: [{ subject: { kind: "setting", key: "time_format" }, value, base }] });
+  const saved = await x.data("change_settings", change("24h"));
+  expect(saved).toMatchObject({ rev: { "setting:time_format": expect.any(Number) } });
+  expect(await rowOf()).toMatchObject({ value: "24h" });
   // It applied at once as the owner's own save through the MCP: no write, no decision, a revision by the owner via mcp.
-  expect((await x.call("GET", "/api/settings/revisions", { input: { subject: "setting:instance_name" } })).body).toMatchObject({ revisions: [{ by: { kind: "user", name: "You" }, via: "mcp" }] });
+  expect((await x.call("GET", "/api/settings/revisions", { input: { subject: "setting:time_format" } })).body).toMatchObject({ revisions: [{ by: { kind: "user", name: "You" }, via: "mcp" }] });
   expect(await x.w.q("select 1 from core.writes")).toEqual([]);
 
-  const stale = await x.tool("change_settings", change("Other"));
+  const stale = await x.tool("change_settings", change("12h"));
   expect(stale.isError).toBe(true);
   const now = await rowOf();
-  expect(unfence(stale.structuredContent)).toMatchObject({ code: "stale_base", subject: "setting:instance_name", value: "Lab", rev: now.rev });
-  expect(now.value).toBe("Lab");
+  expect(unfence(stale.structuredContent)).toMatchObject({ code: "stale_base", subject: "setting:time_format", value: "24h", rev: now.rev });
+  expect(now.value).toBe("24h");
 });
 
 // A module with five connections that sign in to nothing reachable: the doors read their rows as the Board's connectionView words them.

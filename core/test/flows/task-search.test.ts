@@ -290,8 +290,7 @@ test("a renamed agent's tasks are found by the new name", async () => {
 });
 
 // The model is in no hash: a row is stale when its text moved or its vector is another model's, and each model's embedding
-// is its own spend key. A database from before the upgrade (hashes carried the model) is rehashed by its migration, so
-// nothing is embedded or billed again for text and model that did not change.
+// is its own spend key.
 test("a change of embedding model re-embeds each row once, under the new model's spend key, and clears a backoff earned under the old one", async () => {
   const s = await setup();
   const t = await s.task("Invoice reconciliation");
@@ -326,32 +325,6 @@ test("a change of embedding model re-embeds each row once, under the new model's
   const third: string[] = [];
   await (await next("third/embedder", third)).pass();
   expect(third).toHaveLength(1);
-});
-
-test("a database made before the upgrade is rehashed by its migration: unchanged text and model embed zero times, a switch embeds each row once", async () => {
-  const s = await setup();
-  const t = await s.task("Invoice reconciliation");
-  await s.indexer.pass();
-  await s.indexer.close();
-  const row = (await w.q("select doc, doc_hash from core.task_search where task_id = $1", [t]))[0];
-  // The row as the old code left it: the hash carried the model, the new columns did not exist.
-  const legacy = new Bun.CryptoHasher("sha256").update(`${EMBEDDING_MODEL}\n${row.doc}`).digest("hex");
-  await w.q("update core.task_search set content_hash = $2, embed_hash = $2, doc_hash = null, embedded_hash = null, embed_model = null where task_id = $1", [t, legacy]);
-  const migration = await Bun.file(new URL("../fixtures/squashed-migrations/202612121500_task_search_model_free.sql", import.meta.url)).text();
-  await w.q(/update core\.task_search[^;]*;/.exec(migration)?.[0] ?? "");
-  expect((await w.q("select doc_hash, embedded_hash from core.task_search where task_id = $1", [t]))[0]).toEqual({ doc_hash: row.doc_hash, embedded_hash: row.doc_hash });
-  const embed = s.ports.embed;
-  if (!embed) throw new Error("the setup embeds");
-  const calls: string[] = [];
-  const run = async (model: string) => {
-    const idx = startSearchIndexer(w.core.store, { ...s.ports, model, embed: (texts, x) => (calls.push(model), embed(texts, x)) }, { clock: dueClock(w.core.store.pool, { tickMs: 3_600_000 }) });
-    closers.push(() => idx.close());
-    await idx.pass();
-  };
-  await run(EMBEDDING_MODEL);
-  expect(calls).toEqual([]);
-  await run("next/embedder");
-  expect(calls).toEqual(["next/embedder"]);
 });
 
 test("a backoff from before the upgrade holds the current model, and a row embedded under no recorded backoff is untouched", async () => {

@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reportStatus } from "../../src/modhost/index.ts";
@@ -82,49 +81,6 @@ test("a sign-in that was only expired while the kernel was held refreshes and re
   expect(await s.w.host.signin.resumeSignins()).toEqual({ resumed: [], retry: [] });
   expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: null });
   expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: null });
-});
-
-test("a sign-in started before the upgrade completes while its folded binding still names the same destination", async () => {
-  const s = await setup();
-  const { back } = await s.authorize("sgn-lend");
-  const [state] = await s.w.q("select state_hash, binding from core.signin_states where workspace_id = $1 and connection = 'sgn-lend'", [s.w.ws]);
-  if (!state) throw new Error("the sign-in state was not saved");
-  // The binding a sign-in saved before borrowers were hashed on their own: the folded tenant, no borrower fingerprint.
-  const current = JSON.parse(String(state.binding));
-  const legacy = createHash("sha256").update(JSON.stringify([current.tenant ?? "", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
-  await s.w.q("update core.signin_states set binding = $3 where workspace_id = $1 and state_hash = $2", [s.w.ws, state.state_hash, JSON.stringify({ ...current, tenant: legacy, borrowers: undefined })]);
-  expect((await s.land(back)).status).toBe(200);
-  expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
-  expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
-});
-
-test("the checkpoint's settle restamps a token saved under the folded borrower hash, once", async () => {
-  const s = await setup();
-  await s.connect("sgn-lend");
-  const file = tokenFile(s.w, "sgn-lend", "default");
-  const token = JSON.parse(readFileSync(file, "utf8"));
-  const folded = createHash("sha256").update(JSON.stringify([token.tenant ?? "", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
-  writeFileSync(file, JSON.stringify({ ...token, tenant: folded, borrowers: undefined }));
-  expect(await s.w.host.credentials.restampAll()).toBe(1);
-  expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ borrowers: s.w.host.credentials.binding("sgn-lend").borrowers });
-  expect(JSON.parse(readFileSync(file, "utf8")).tenant).toBeUndefined();
-  expect(await s.w.host.credentials.restampAll()).toBe(0);
-  expect(await s.w.host.credentials.get("sgn-use")).toMatchObject({ account: "default" });
-});
-
-test("a token saved under the folded borrower hash is restamped to the current shape when it is read", async () => {
-  const s = await setup();
-  await s.connect("sgn-lend");
-  // The binding an older sign-in saved: the borrowing connection's fingerprint folded into the lender's tenant, with no
-  // borrower hash of its own, and the grant still reads for the borrower once it is restamped.
-  const file = tokenFile(s.w, "sgn-lend", "default");
-  const token = JSON.parse(readFileSync(file, "utf8"));
-  const folded = createHash("sha256").update(JSON.stringify([token.tenant ?? "", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
-  writeFileSync(file, JSON.stringify({ ...token, tenant: folded, borrowers: undefined }));
-  expect(await s.w.host.credentials.get("sgn-use")).toMatchObject({ account: "default" });
-  const restamped = JSON.parse(readFileSync(file, "utf8"));
-  expect(restamped.tenant).toBeUndefined();
-  expect(restamped.borrowers).toBe(s.w.host.credentials.binding("sgn-lend").borrowers);
 });
 
 test("resuming a lapsed lending sign-in leaves a borrower signed out for its own reason", async () => {
@@ -272,11 +228,7 @@ test("a new revision that adds a borrower's declared host asks for a sign-in ins
   await s.connect("sgn-lend");
   expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
   expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
-  // A saved token whose borrower fingerprint is folded into the lender's tenant.
   const file = tokenFile(s.w, "sgn-lend", "default");
-  const token = JSON.parse(readFileSync(file, "utf8"));
-  const legacy = createHash("sha256").update(JSON.stringify(["", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
-  writeFileSync(file, JSON.stringify({ ...token, tenant: legacy, borrowers: undefined }));
   const saved = readFileSync(file, "utf8");
   const dir = s.w.host.registry.modules.get("sgnvendor")?.dir;
   if (!dir) throw new Error("sgnvendor has no folder");
