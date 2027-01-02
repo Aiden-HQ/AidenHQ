@@ -13,7 +13,7 @@ const mate = (k: string, name: string) => ({ id: `id-${k}`, key: k, name, model:
 const agents = { roster: [mate("chief-of-staff", "Aiden"), mate("max", "Max")], attention: { failed: [], idle: [], behind: [] } };
 const thread = (id: string, words: string[]) => ({
   id, identifier: "WOR-1", title: words[0] ?? "A chat", status: "open", labels: [], comments: words.map((body, i) => ({ id: `${id}-${i}`, body, kind: "comment", author: { kind: "me", name: "You" }, untrusted: false, corrected: false, createdAt: "2026-12-06T08:00:00Z" })),
-  files: [], children: [], parentRef: null, waiting: null, decisions: [], attempts: [], mergedInto: null, modelPaused: null, chat: { agent: { key: "chief-of-staff", name: "Aiden" }, standing: false },
+  files: [], children: [], parentRef: null, waiting: null, decisions: [], attempts: [], modelPaused: null, chat: { agent: { key: "chief-of-staff", name: "Aiden" }, standing: false },
 });
 
 /** The kernel as these tests need it: each started chat gets the next id, and its thread holds what was said in it. */

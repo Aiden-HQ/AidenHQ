@@ -4,7 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { DateForm, Popover } from "./components";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
-import { BUCKETS, type Board, type Card, type IssueView } from "./kernel-tasks";
+import { type Board, type Card, type IssueView } from "./kernel-tasks";
 import { filerOf, nextWeekOf, personOf, shortName } from "./own-tasks";
 import type { TasksState } from "./tasks-state";
 import { Button, Tag, Tags, buttonClass } from "./ui";
@@ -49,26 +49,6 @@ export function LaterButton({ card, t, board, size }: { card: Card; t: TasksStat
   );
 }
 
-/** Merge a task into another of yours: a find field over the owner's open tasks. */
-function MergeButton({ card, targets, onPick }: { card: Card; targets: Card[]; onPick: (into: Card) => void }) {
-  const [open, setOpen] = useState(false);
-  const [q, setQ] = useState("");
-  const ref = useRef<HTMLButtonElement>(null);
-  const found = targets.filter((c) => c.id !== card.id && c.title.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 8);
-  return (
-    <div className={`menu-wrap${open ? " open" : ""}`}>
-      <button ref={ref} type="button" className="btn" aria-haspopup="menu" aria-expanded={open} onClick={() => (setOpen(!open), setQ(""))}>Merge…</button>
-      {open && (
-        <Popover anchor={ref.current} onClose={() => setOpen(false)}>
-          <input className="menu-find" autoFocus value={q} placeholder="Merge into…" aria-label="Find a task to merge into" onChange={(e) => setQ(e.target.value)} />
-          {found.map((c) => <button key={c.id} role="menuitem" title={c.identifier} onClick={() => (setOpen(false), onPick(c))}><span>{c.title}</span></button>)}
-          {!found.length && <p className="menu-empty">No task matches.</p>}
-        </Popover>
-      )}
-    </div>
-  );
-}
-
 
 const taskLink = (t: { identifier: string; title: string }) => <a href={`#/t/${t.identifier}`} title={t.title}>{t.identifier}</a>;
 
@@ -103,14 +83,14 @@ export function TaskFacts({ task, issue, assignee, omit = [] }: { task: Card | {
 }
 
 /**
- * What the owner can do to a task they can act on: Done, Later, Merge, Try again, Stop and Dismiss, each through tasks-state's
- * `actions` (a toast with Undo, the board changed at once). `onLeave` runs first when the task leaves its list (Done, Dismiss, Merge: the
+ * What the owner can do to a task they can act on: Done, Later, Try again, Stop and Dismiss, each through tasks-state's
+ * `actions` (a toast with Undo, the board changed at once). `onLeave` runs first when the task leaves its list (Done, Dismiss: the
  * slide-over closes); `onSettled` runs after any action (the page reads the task again). `children` are the host's own buttons.
  */
 export function TaskActions({ task, t, board, running, onLeave, onSettled, children }: {
   task: Card & { failed?: boolean; lane?: string | null };
   t: TasksState;
-  /** Later and Merge need the board's inventory: without it they are left out. */
+  /** Later needs the board's inventory: without it it is left out. */
   board?: Board | null;
   /** The run Stop names: the one the task shows working, never whichever is current when it is pressed. */
   running?: string;
@@ -134,7 +114,6 @@ export function TaskActions({ task, t, board, running, onLeave, onSettled, child
     <>
       <Button variant="primary" disabled={busy} onClick={act(() => t.actions.done(task), true)}><Icon name="check" size={14} /> Done</Button>
       {mine && board && <LaterButton card={task} t={t} board={board} />}
-      {mine && board && <MergeButton card={task} targets={BUCKETS.flatMap((b) => board.buckets[b])} onPick={(into) => void act(() => t.actions.merge(task, into), true)()} />}
       {task.failed && <Button disabled={busy} onClick={act(() => t.actions.retry(task))}>Try again</Button>}
       {task.lane === "working" && <Button variant="danger" disabled={busy || !running} onClick={act(async () => running && (await t.actions.stop(task, running)))}>Stop</Button>}
       {children}

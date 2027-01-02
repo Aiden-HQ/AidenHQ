@@ -37,32 +37,11 @@ afterEach(async () => {
   guideHost = undefined;
 });
 
-test("task_merge refuses an owner task a coding agent still works under, whatever its module", async () => {
+test("owner-only tools: a run on outside input cannot snooze or schedule the owner's tasks", async () => {
   const l = (w = await fresh());
   const rhea = await l.agent("rhea");
-  const coder = await l.agent("coder");
-  const crew = await l.agent("crew");
-  await grantCore(l, rhea, "task_merge");
-  await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish'), ($1, $3, 'code', 'library_change')", [l.ws, coder, crew]);
+  await grantCore(l, rhea, "task_snooze", "task_recurring");
   const weekly = await ownerTask(l, "Weekly team update");
-  const coded = await ownerTask(l, "Weekly team update (again)");
-  const drafted = await ownerTask(l, "Weekly team update (draft)");
-  const parts = [await agentTask(l, coder, { parent: coded }), await agentTask(l, crew, { parent: drafted })];
-  for (const part of parts) await l.settled(part);
-  await l.q("update core.tasks set status = 'open' where id = any($1::uuid[])", [parts]);
-  const r = await run(l, rhea, () => agentTask(l, rhea), ["task_merge", { task: await numberOf(l, coded), into: await numberOf(l, weekly) }], ["task_merge", { task: await numberOf(l, drafted), into: await numberOf(l, weekly) }]);
-  expect(r.out[0]).toContain("agent_work");
-  expect(await l.q("select status, merged_into from core.tasks where id = $1", [coded])).toEqual([{ status: "open", merged_into: null }]);
-  // A crew agent's own-skills grant makes no coding agent: its open part does not hold the merge.
-  expect(r.out[1]).toContain("merged");
-}, 30_000);
-
-test("owner-only tools: a run on outside input cannot snooze, schedule or merge the owner's tasks", async () => {
-  const l = (w = await fresh());
-  const rhea = await l.agent("rhea");
-  await grantCore(l, rhea, "task_snooze", "task_recurring", "task_merge");
-  const weekly = await ownerTask(l, "Weekly team update");
-  const dup = await ownerTask(l, "Weekly team update (again)");
   // The same run acts with outside authority: it holds the tools, and still may not move the owner's work on its own.
   const r = await run(
     l,
@@ -70,14 +49,11 @@ test("owner-only tools: a run on outside input cannot snooze, schedule or merge 
     () => agentTask(l, rhea, { by: external, authority: "external" }),
     ["task_snooze", { task: await numberOf(l, weekly), days: 7 }],
     ["task_recurring", { task: await numberOf(l, weekly), action: "set", cron: "0 9 * * 1", tz: "Asia/Dubai" }],
-    ["task_merge", { task: await numberOf(l, dup), into: await numberOf(l, weekly) }],
   );
   expect(r.out[0]).toContain("needs_owner_authority");
   expect(r.out[1]).toContain("needs_owner_authority");
-  expect(r.out[2]).toContain("needs_owner_authority");
   expect(await l.q("select count(*)::int as n from core.snoozes where user_id = $1", [l.ownerId])).toEqual([{ n: 0 }]);
   expect(await l.q("select schedule_id from core.tasks where id = $1", [weekly])).toEqual([{ schedule_id: null }]);
-  expect(await l.q("select status, merged_into from core.tasks where id = $1", [dup])).toEqual([{ status: "open", merged_into: null }]);
 }, 30_000);
 
 test("task_pass_on carries the owner's own words to another agent once, and refuses anything else", async () => {

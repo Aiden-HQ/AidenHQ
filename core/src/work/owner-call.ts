@@ -158,7 +158,7 @@ async function retryBlockedTasks(tx: Tx, ws: WorkspaceId, tasks: readonly string
           order by a.started_at desc, a.id desc limit 1
        ) l on l.outcome->>'code' = 'spend_limit'
       where t.workspace_id = $1 and t.id = any($2::uuid[])
-        and ${OPEN_TASK("t")} and t.merged_into is null and ${PARKED("p")} and p.item is not null`,
+        and ${OPEN_TASK("t")} and ${PARKED("p")} and p.item is not null`,
     [ws, tasks],
   );
   return new Set(rows.map((r) => z.string().parse(r.id)));

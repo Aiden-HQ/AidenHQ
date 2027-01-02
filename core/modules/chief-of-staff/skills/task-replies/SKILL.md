@@ -1,6 +1,6 @@
 ---
 name: task-replies
-description: "Acts on the owner's newest comments on their own tasks: corrections, reschedules, repeating rules, merges, closes and answers. Use when the run task says \"Process replies on: <tasks>\"."
+description: "Acts on the owner's newest comments on their own tasks: corrections, reschedules, repeating rules, closes and answers. Use when the run task says \"Process replies on: <tasks>\"."
 ---
 
 # Processing the owner's replies

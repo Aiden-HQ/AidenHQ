@@ -316,7 +316,6 @@ agents:
         - primer_add_collaborator
       core?:
         - task_recurring
-        - task_merge
         - task_pass_on
         - fleet_catalog
     max_parallel: 3

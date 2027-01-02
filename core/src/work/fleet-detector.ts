@@ -341,7 +341,7 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
     [ws],
   );
   for (const r of poison.rows.map((x) => z.object({ module: z.string(), handler: z.string(), count: z.number(), why: z.string() }).parse(x))) {
-    of(r.module).why.push(`${r.handler} set aside ${r.count} event(s) it failed three times (replay them once fixed: the Board's Replay, or the settler's fleet_operate replay_events); the newest: ${r.why}`);
+    of(r.module).why.push(`${r.handler} set aside ${r.count} event(s) it failed three times (once fixed, the settler replays them: fleet_operate replay_events); the newest: ${r.why}`);
   }
   const head = await routed(tx, ws);
   const clock = await deliveryClock(tx, ws, now);
@@ -367,7 +367,7 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
   const lagging = new Map(feedLag(readers, now.getTime(), clock).map((r) => [r.subscription, r]));
   for (const r of readers) {
     const [, module = "", handler = ""] = r.reader.split(":");
-    if (r.state === "behind") of(module).why.push(`${handler} stopped behind a retention gap (since ${(r.behindSince ?? now).toISOString()}): resync it on the Board`);
+    if (r.state === "behind") of(module).why.push(`${handler} stopped behind a retention gap (since ${(r.behindSince ?? now).toISOString()}): the settler starts it again (fleet_operate resync_events)`);
     else {
       const lag = lagging.get(r.subscription);
       if (lag && r.waiting > 0) {
@@ -595,7 +595,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     await tx.query(
       `select a.key as agent, min(left(t.title, ${TITLE})) as title, array_agg(t.number order by t.number) as tasks from core.tasks t
        join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
-       where t.workspace_id = $1 and ${OPEN_TASK("t")} and t.schedule_id is null and t.chat_agent is null and t.merged_into is null
+       where t.workspace_id = $1 and ${OPEN_TASK("t")} and t.schedule_id is null and t.chat_agent is null
          and length(trim(regexp_replace(lower(t.title), '[^a-z0-9]+', ' ', 'g'))) >= 12
        group by a.key, t.parent_id, trim(regexp_replace(lower(t.title), '[^a-z0-9]+', ' ', 'g')) having count(*) > 1
        order by min(t.number) limit ${LIMIT + 1}`,

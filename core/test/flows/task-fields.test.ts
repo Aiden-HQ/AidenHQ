@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { dueClock } from "../../src/proc/index.ts";
 import { TaskId } from "../../src/kinds/index.ts";
-import { assign, comment, createTask, markRead, merge, plan, snooze, startScheduler } from "../../src/work/index.ts";
+import { assign, comment, createTask, markRead, plan, snooze, startScheduler } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 
 let w: World;
@@ -12,7 +12,7 @@ beforeEach(async () => {
 afterEach(async () => w?.close());
 
 const mine = (title: string) => w.tx((x) => createTask(x, { title, assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
-const row = async (id: TaskId) => (await w.q("select bucket, bucket_rank, bucket_since::text, plan_on::text, labels, priority, merged_into, status, stale_at from core.tasks where id = $1", [id]))[0];
+const row = async (id: TaskId) => (await w.q("select bucket, bucket_rank, bucket_since::text, plan_on::text, labels, priority, status, stale_at from core.tasks where id = $1", [id]))[0];
 const DAY = 86_400_000;
 // A scheduler on the test clock; its first pass starts at once and runs the stale pass, so wait it out before setting rows up.
 const scheduler = async () => {
@@ -82,34 +82,6 @@ test("a refused plan leaves nothing behind, and handing a task to an agent clear
   const agent = await w.agent("a");
   await w.tx((x) => assign(x, t, { to: { agent }, by: w.owner, authority: "owner" }));
   expect(await row(t)).toMatchObject({ bucket: null, bucket_rank: null, bucket_since: null });
-});
-
-test("merge keeps every comment and attachment, and the from task reads merged", async () => {
-  const from = await mine("duplicate");
-  const into = await mine("original");
-  await w.tx((x) => comment(x, from, { body: "from comment", by: w.owner }));
-  await w.tx((x) => comment(x, into, { body: "into comment", by: w.owner }));
-  await w.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, 'a.txt', 'text/plain', $3, 'x')", [w.ws, from, Buffer.from("hi")]);
-  expect(await w.tx((x) => merge(x, from, into, w.owner))).toEqual({ ok: true });
-  expect(await row(from)).toMatchObject({ status: "cancelled", merged_into: into });
-  expect((await w.q("select body from core.comments where task_id = $1 and kind = 'comment' order by at", [into])).map((r) => r.body).sort()).toEqual(["from comment", "into comment"]);
-  expect((await w.q("select count(*)::int as n from core.attachments where task_id = $1", [into]))[0].n).toBe(1);
-  expect((await w.q("select count(*)::int as n from core.comments where task_id = $1 and kind = 'notice'", [from]))[0].n).toBe(1);
-  expect((await w.q("select count(*)::int as n from core.comments where task_id = $1 and kind = 'notice'", [into]))[0].n).toBe(1);
-  expect(await w.events("task.merged")).toHaveLength(1);
-});
-
-test("merge refuses before writing anything", async () => {
-  const a = await mine("a");
-  const b = await mine("b");
-  await w.tx((x) => comment(x, a, { body: "keep", by: w.owner }));
-  expect(await w.tx((x) => merge(x, a, a, w.owner))).toMatchObject({ code: "self_merge" });
-  expect(await w.tx((x) => merge(x, a, TaskId.parse(randomUUID()), w.owner))).toMatchObject({ code: "not_found" });
-  await w.tx((x) => merge(x, a, b, w.owner));
-  const after = (await w.q("select count(*)::int as n from core.comments"))[0].n;
-  expect(await w.tx((x) => merge(x, a, b, w.owner))).toMatchObject({ code: "already_merged" });
-  expect(await w.tx((x) => merge(x, b, a, w.owner))).toMatchObject({ code: "target_merged" });
-  expect((await w.q("select count(*)::int as n from core.comments"))[0].n).toBe(after);
 });
 
 test("read and snooze are per user", async () => {

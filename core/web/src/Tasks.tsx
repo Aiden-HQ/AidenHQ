@@ -247,11 +247,6 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
     if (action === "page") return void (location.hash = `#/t/${c.identifier}`);
     if (!assignable(c)) return;
     if (action === "rankUp" || action === "rankDown") return nudge(c, action === "rankUp" ? -1 : 1);
-    if (action === "merge" && owned(c)) {
-      // The merge picker lives in the task's drawer: open it there.
-      openTask(id);
-      return void requestAnimationFrame(() => requestAnimationFrame(() => [...document.querySelectorAll<HTMLButtonElement>(".tasks-drawer button[aria-haspopup=menu]")].find((b) => b.textContent?.startsWith("Merge"))?.click()));
-    }
     if (action === "done") return void t.actions.done(c);
     if (action === "dismiss") return void t.actions.dismiss(c);
     const chip = open ? document.querySelector<HTMLElement>(".tasks-drawer .ap-trigger, .tasks-drawer .tk-acts") : anchor?.querySelector<HTMLElement>(".ap-trigger, .ap-assign, .ap-plus");

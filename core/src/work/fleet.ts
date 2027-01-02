@@ -197,7 +197,7 @@ export async function fleetStatus(
       tx,
       Owner,
       `select t.number, ${TITLE_SQL}, t.updated_at as since from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id
-       where t.workspace_id = $1 and u.role = 'owner' and ${OPEN_TASK("t")} and t.merged_into is null and t.updated_at < $2 and t.number > $3
+       where t.workspace_id = $1 and u.role = 'owner' and ${OPEN_TASK("t")} and t.updated_at < $2 and t.number > $3
          and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = u.id and z.ref = 'task:' || t.id::text and z.until > $4)
        order by t.number`,
       [ws, before(OWNER_STALE_MS), ownerAfter, now],

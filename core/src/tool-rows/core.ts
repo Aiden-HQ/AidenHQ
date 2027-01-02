@@ -312,11 +312,6 @@ export const CORE_DECLS = {
       writes: z.array(z.string().min(3).max(200)).max(20).optional(),
     }),
   },
-  task_merge: {
-    access: "write", fenced: false, granted: true,
-    text: "On the owner's request, merge one of their tasks into another: its comments and files move there and it is cancelled. Refused for a task an Engineer still works under (tell the owner the reason), and refused unless the run has owner authority. Say in one line what was merged into what.",
-    schema: z.object({ task: Num, into: Num }),
-  },
   task_pass_on: {
     access: "write", fenced: false, granted: true,
     text: "Pass one of the owner's own comments (its id from task_get) on, word for word, as the owner's: `to` an agent (it lands on that agent's part of the owner's task, made if needed), or `task` an open task another agent holds (the owner's go-ahead or answer it waits on). Use it when what the owner asks is another agent's to do (an Engineer's own report or code, a document it wrote, work in a repository). You choose the comment and where, never the words. Once per comment and place. Say in one line that you passed it on, and don't do their part yourself.",

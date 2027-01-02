@@ -1,5 +1,5 @@
 // The Agents door's reads and actions on the kernel's Board API: the roster and its attention strip, one agent's page, its chat,
-// Costs, Flow and the sources' Resync and Replay. Saves go through kernel-settings.ts.
+// Costs, Flow and a subscription's Resync. Saves go through kernel-settings.ts.
 import { api, type C, type Of } from "./kernel";
 
 export type RosterAgent = Of<typeof C.RosterAgent>;
@@ -19,7 +19,6 @@ export type Journey = Of<typeof C.Journey>;
 export type Lifecycle = Of<typeof C.Lifecycle>;
 export type Churn = Of<typeof C.Churn>;
 export type FlowTotals = Of<typeof C.FlowTotals>;
-export type WhyHit = Of<typeof C.WhyHit>;
 export type IssueView = Of<typeof C.IssueView>;
 export type TeammateRow = Of<typeof C.TeammateRow>;
 export type Scorecard = Of<typeof C.Scorecard>;
@@ -30,9 +29,6 @@ export const agentsApi = {
   page: (key: string) => api("GET /api/agents/:key", { params: { key } }),
   /** A subscription that fell behind the log's retention starts again from now. */
   resync: (subscription: string) => api("POST /api/subscriptions/:id/resync", { params: { id: subscription } }),
-  /** Re-delivers one poisoned or skipped event. */
-  replay: (subscription: string, position: string) => api("POST /api/subscriptions/:id/replay", { params: { id: subscription }, input: { position } }),
-  why: (q: string) => api("GET /api/why", { input: { q } }),
   costs: (q: CostsQuery) => api("GET /api/costs", { input: q }),
   /** Where one agent's or one model's spend in the window went. */
   costsTop: (q: CostsQuery, focus: { agent: string } | { model: string }) => api("GET /api/costs/top", { input: { ...q, ...focus } }),

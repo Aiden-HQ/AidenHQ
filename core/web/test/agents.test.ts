@@ -84,7 +84,7 @@ describe("Team", () => {
 
   it("opens a teammate's chat by its address, posts a message to it, and lists its chats with New chat, the standing one under its own name", async () => {
     const thread = {
-      id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden", status: "open", priority: "none", labels: [], assignee: "id-chief-of-staff", assigneeName: "Aiden", description: "", bucket: null, lane: null, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null,
+      id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden", status: "open", priority: "none", labels: [], assignee: "id-chief-of-staff", assigneeName: "Aiden", description: "", bucket: null, lane: null, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [],
       comments: [{ id: "c2", body: "Good morning", kind: "comment", author: { kind: "agent", name: "Aiden" }, untrusted: false, createdAt: "2026-12-07T07:01:00Z" }],
     };
     const sent = stubKernel(

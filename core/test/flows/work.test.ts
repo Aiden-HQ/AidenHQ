@@ -4,7 +4,7 @@ import { z } from "zod";
 import { disposition } from "../../src/models/index.ts";
 import { AgentId, AttemptId, TaskId, type Actor } from "../../src/kinds/index.ts";
 import { NEVER_RUNS } from "../../src/schedule/index.ts";
-import { assign, block, close, comment, reopen, createTask, enqueue, merge, resumeWait, stop, tellRequester, unblock, type AttemptBody, type AttemptCtx } from "../../src/work/index.ts";
+import { assign, block, close, comment, reopen, createTask, enqueue, resumeWait, stop, tellRequester, unblock, type AttemptBody, type AttemptCtx } from "../../src/work/index.ts";
 import { recordPolicy } from "../../src/policy/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -676,9 +676,9 @@ test("an unanswered sandbox wait expires, and the expiry is the item's result: a
   expect(await w.tx((x) => resumeWait(x, `${origKey}:sandbox:sbx_z`, { exit: "done" }))).toBe("already");
 });
 
-// Reassignment, blockers, merge and the fair slot (architecture review L1): a move keeps every obligation, a dependent hears how
-// each prerequisite ended, a merge never releases work still going on elsewhere, and a busy task never keeps the last slot.
-describe("hand-over, blocker outcomes, merge and the fair slot", () => {
+// Reassignment, blockers and the fair slot (architecture review L1): a move keeps every obligation, a dependent hears how
+// each prerequisite ended, and a busy task never keeps the last slot.
+describe("hand-over, blocker outcomes and the fair slot", () => {
   const unblocks = async (agent: AgentId, task: TaskId) => (await inputsOf(agent, task)).filter((i) => i.body.kind === "unblocked").map((i) => i.body);
 
   test("a reassignment after a write landed never sends it again: the new agent runs the same item", async () => {
@@ -838,24 +838,6 @@ describe("hand-over, blocker outcomes, merge and the fair slot", () => {
     expect(seen.at(-1)).toEqual(["unblocked", "unblocked"]);
   });
 
-  test("a merge moves what waited on the merged task to the one it merged into", async () => {
-    w = await shared();
-    const [a, b] = [await w.agent("a"), await w.agent("b")];
-    w.bodies.set(b, async () => ({}));
-    const task = await w.task(a);
-    await w.settled(task);
-    const [from, into] = [await w.task(b), await w.task(b)];
-    for (const x of [from, into]) await w.settled(x);
-    expect(await w.tx((x) => block(x, task, [from], { actor: w.owner, authority: "owner" }))).toEqual({ ok: true });
-    expect(await w.tx((x) => merge(x, from, into, w.owner))).toEqual({ ok: true });
-    await w.core.pass();
-    expect(await w.attempts(task)).toHaveLength(1);
-    expect(await w.q("select blocker_id::text as b from core.task_blockers where task_id = $1", [task])).toEqual([{ b: into }]);
-    await w.tx((x) => close(x, into, "done", w.owner));
-    await w.settled(task, 2);
-    expect((await unblocks(a, task)).map((u) => u.status)).toEqual(["done"]);
-  });
-
   test("a block waits out a task row another transaction holds, as the unarmed check does after a run, and then takes the edge", async () => {
     w = await shared();
     const [a, b] = [await w.agent("a"), await w.agent("b")];
@@ -907,36 +889,6 @@ describe("hand-over, blocker outcomes, merge and the fair slot", () => {
     expect(out.map((r) => ("code" in r ? r.code : "ok"))).toEqual(["busy", "busy"]);
     expect(await w.tx((t) => block(t, x, [y], { actor: w.owner, authority: "owner" }))).toEqual({ ok: true });
     expect(await w.tx((t) => block(t, y, [x], { actor: w.owner, authority: "owner" }))).toMatchObject({ code: "cycle" });
-  });
-
-  test("a child merged into a task already closed tells its requester where the work went", async () => {
-    w = await shared();
-    const f = await family();
-    const [kid] = f.kids;
-    if (!kid) throw new Error("no kid");
-    await w.settled(kid);
-    const into = await w.task(f.child);
-    await w.settled(into);
-    await w.tx((x) => close(x, into, "done", w.owner));
-    expect(await w.tx((x) => merge(x, kid, into, w.owner))).toEqual({ ok: true });
-    const intoNumber = Number((await w.q("select number from core.tasks where id = $1", [into]))[0]?.number);
-    expect((await inputsOf(f.parent, f.ptask)).filter((i) => i.body.kind === "child.done").map((i) => [i.body.status, i.body.mergedInto])).toEqual([["cancelled", intoNumber]]);
-  });
-
-  test("a merge racing the close of a dependent that shares the edge: both commit", async () => {
-    w = await shared();
-    const [a, b] = [await w.agent("a"), await w.agent("b")];
-    w.bodies.set(a, async () => ({}));
-    w.bodies.set(b, async () => ({}));
-    const dep = await w.task(a);
-    const [from, into] = [await w.task(b), await w.task(b)];
-    for (const x of [from, into]) await w.settled(x);
-    await w.settled(dep);
-    await w.tx((x) => block(x, dep, [from], { actor: w.owner, authority: "owner" }));
-    const out = await Promise.all([w.tx((x) => merge(x, from, into, w.owner)), w.tx((x) => close(x, dep, "done", w.owner))]);
-    expect(out[0]).toEqual({ ok: true });
-    expect(await status(dep)).toBe("done");
-    expect(await w.q("select 1 from core.task_blockers where task_id = $1", [dep])).toEqual([]);
   });
 
   test("with one slot, an older waiting task runs before the busy task's newer input; with nothing waiting it goes on at once", async () => {

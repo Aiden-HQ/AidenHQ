@@ -277,7 +277,7 @@
 .tk-why { display: block; }
 .fenced { display: block; padding-left: 8px; border-left: 2px solid var(--border-strong); }
 
-/* Merge's find field, and the New task form. */
+/* The filter's find field, and the New task form. */
 .menu-find { width: 100%; margin-bottom: 4px; padding: 7px 10px; border: 0; border-bottom: 1px solid var(--border); background: none; color: var(--text); font: inherit; outline: 0; }
 .menu-empty { margin: 6px 10px; color: var(--faint); font-size: var(--text-sm); }
 .new-task-form { display: grid; gap: 10px; }
