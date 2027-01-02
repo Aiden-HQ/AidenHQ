@@ -193,9 +193,9 @@ export type PendingState = {
   faulted?: boolean;
 };
 /** How an execution that did not finish ends: machinery that lost it, or an agent asking to retry later, resumes by itself; anything else parks until new input or Retry. */
-// `fault`: the one retry after the run's own fault (`FAULTS`): it waits out the backoff, but newer due input never waits for it.
+// `fault`: a retry after the run's own fault (`FAULTS`), due at `at`; newer due input never waits for it.
 export type Recovery = { kind: "resume"; at?: Date; fault?: true } | { kind: "park" };
-/** The ends another run of the same work may get past, retried once per input by itself (`claimFaultRetry`). */
+/** The ends another run of the same work may get past, retried by itself a few times per input (`claimFaultRetry`). */
 export const FAULTS: ReadonlySet<RunEndCode> = new Set(["timeout", "tool_loop", "tools_failing", "no_reply", "no_call", "text_as_call", "harness_failed", "no_computer"]);
 export type PendingEvent =
   // `hold`: record the input without spawning; the caller sends `due` once its whole batch is in.

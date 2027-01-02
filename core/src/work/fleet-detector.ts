@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { LoggedRow, type Logged } from "../events/index.ts";
-import { WorkspaceId, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
+import { WorkspaceId, OWNER_AUTHOR_SQL, OPEN_TASK, RETRIED } from "../kinds/index.ts";
 import { cut, LIMIT, type List, type Tx } from "../store/index.ts";
 import { Selector } from "@aidenhq/core-sdk";
 import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
@@ -533,7 +533,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
       await tx.query(
         `select t.number, a.key as agent, left(x.why, 300) as why, x.outcome->>'code' as code, x.ended_at from core.attempts x
          join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
-         where x.workspace_id = $1 and x.state = 'failed' and x.ended_at > $2 order by x.ended_at desc limit ${limit}`,
+         where x.workspace_id = $1 and x.state = 'failed' and not ${RETRIED("x")} and x.ended_at > $2 order by x.ended_at desc limit ${limit}`,
         [ws, before(sinceMs)],
       )
     ).rows.map((r) => Ended.parse(r));

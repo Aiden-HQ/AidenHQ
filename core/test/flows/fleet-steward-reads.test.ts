@@ -849,6 +849,10 @@ test("pinned: runs the machinery ended raise no failing agent, failing routine o
   await coded("lost");
   expect(await read()).toEqual({ agents: [], routines: [], flagged: [] });
   expect(await w.q("select count(*)::int as n from core.attempts where task_id = $1 and state = 'failed' and why = $2", [t, why])).toEqual([{ n: 3 }]);
+  // Nor is a try the work went on from by itself.
+  await coded("harness_failed");
+  await w.q("update core.attempts set outcome = outcome || '{\"retried\":true}' where task_id = $1 and state = 'failed'", [t]);
+  expect(await read()).toEqual({ agents: [], routines: [], flagged: [] });
   await coded("harness_failed");
   expect(await read()).toEqual({ agents: ["b"], routines: ["m.sweep"], flagged: [`health flag changed since the last review: failing, repeat:#${await num(w, t)}`] });
 }, 60_000);

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { AttemptId, TaskId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
 import { chargeChild, releaseUnstarted } from "../../src/policy/index.ts";
-import { comment, createTask, enqueue, resumeRecovered, resumeWait, type AttemptBody } from "../../src/work/index.ts";
+import { assign, close, comment, createTask, enqueue, resumeRecovered, resumeWait, stop, type AttemptBody } from "../../src/work/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { channelChat } from "../chat-fixture.ts";
@@ -10,7 +10,7 @@ import { box, ends, failsOn } from "../box-ends.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
-// A run that failed is retried once by itself before anyone hears of it, and work its model provider parked runs again once the
+// A run that failed is retried by itself before anyone hears of it, and work its model provider parked runs again once the
 // same provider works (work/retries.ts). A write that went out, or may have, stops both.
 
 const worlds: World[] = [];
@@ -25,6 +25,8 @@ const start = async (o: WorldOpts = {}) => {
 };
 type End = Awaited<ReturnType<AttemptBody>>;
 const timedOut: End = { stopped: "**Timed out.**", unfinished: { why: "timed out", code: "timeout", cause: "failed" } };
+// A fault a run meets in minutes, not hours.
+const quick: End = { stopped: "**Stopped.**", unfinished: { why: "ended without a reply", code: "no_reply", cause: "failed" } };
 // The scheduler's next pass once the backoff is over.
 const later = async (w: World) => {
   w.clock.offsetMs += 3_700_000;
@@ -41,37 +43,73 @@ test("a run that times out once is retried by itself: the owner sees nothing, no
   const ends: End[] = [{ ...timedOut, record: "Blocked on the vendor." }, { reply: "Done." }];
   w.bodies.set(agent, async () => ends.shift() ?? {});
   const task = await w.task(agent);
-  await w.settled(task);
-  expect(await parked(w, agent, task)).toBe(false);
-  // What the run's tools had noted is kept, without the failure.
-  expect(await said(w, task)).toEqual(["Blocked on the vendor."]);
-  await later(w);
+  // The retry starts at once; what the first run's tools had noted is kept, without the failure.
   await w.settled(task, 2);
   expect((await w.attempts(task)).map((a) => a.state)).toEqual(["failed", "done"]);
   expect(await said(w, task)).toEqual(["Blocked on the vendor.", "Done."]);
   expect(await notices(w)).toEqual([]);
 });
 
-for (const code of ["timeout", "tool_loop", "tools_failing", "no_reply", "no_computer", "harness_failed", "text_as_call", "no_call"] as const) {
-  test(`a second ${code} parks the work and says so once`, async () => {
+for (const code of ["tool_loop", "tools_failing", "no_reply", "no_computer", "harness_failed", "text_as_call", "no_call"] as const) {
+  test(`a run that keeps ending ${code} is retried five times, at once and then after 1, 2, 4 and 8 minutes, and says so once`, async () => {
     const w = await start();
     const agent = await w.agent("a");
     w.bodies.set(agent, async () => ({ stopped: "**Stopped.**", unfinished: { why: "it stopped", code, cause: "failed" } }));
     const task = await w.task(agent);
-    await w.settled(task);
-    await later(w);
     await w.settled(task, 2);
+    for (const [i, minutes] of [1, 2, 4, 8].entries()) {
+      const wait = (await w.q("select round(extract(epoch from p.due_at - a.ended_at) / 60)::int as minutes from core.pending p join core.attempts a on a.task_id = p.task_id where p.task_id = $1 order by a.started_at desc limit 1", [task]))[0]?.minutes;
+      expect(wait).toBe(minutes);
+      expect(await said(w, task)).toEqual([]);
+      expect(await parked(w, agent, task)).toBe(false);
+      await later(w);
+      await w.settled(task, 3 + i);
+    }
     await later(w);
-    expect(await w.attempts(task)).toHaveLength(2);
+    expect(await w.attempts(task)).toHaveLength(6);
     expect(await parked(w, agent, task)).toBe(true);
     expect(await said(w, task)).toEqual(["**Stopped.**"]);
+    // Only the last is the work's failure: a transient fault is not five failing runs to whoever counts them.
+    expect(await w.q("select count(*)::int as n from core.attempts where task_id = $1 and outcome->>'retried' is null", [task])).toEqual([{ n: 1 }]);
   });
 }
 
-test("a failure another run would only repeat parks at once", async () => {
+test("a run that times out is retried once only: each may have taken hours", async () => {
   const w = await start();
   const agent = await w.agent("a");
-  w.bodies.set(agent, async () => ({ stopped: "**Failed**", unfinished: { why: "couldn't start", code: "no_start", cause: "failed" } }));
+  w.bodies.set(agent, async () => timedOut);
+  const task = await w.task(agent);
+  await w.settled(task, 2);
+  await later(w);
+  expect(await w.attempts(task)).toHaveLength(2);
+  expect(await said(w, task)).toEqual(["**Timed out.**"]);
+});
+
+for (const how of ["stopped", "handed to another agent", "closed"] as const) {
+  test(`work waiting for its next retry that is ${how} is not retried`, async () => {
+    const w = await start();
+    const [agent, other] = [await w.agent("a"), await w.agent("b")];
+    w.bodies.set(agent, async () => quick);
+    w.bodies.set(other, async () => ({ reply: "Done." }));
+    const task = await w.task(agent);
+    await w.settled(task, 2);
+    await w.tx(async (x) => {
+      if (how === "stopped") await stop(x, task, w.owner, "stopped by the owner");
+      else if (how === "closed") await close(x, task, "done", w.owner);
+      else await assign(x, task, { to: { agent: other }, by: w.owner, authority: "owner" });
+    });
+    await later(w);
+    await later(w);
+    expect(await w.q("select count(*)::int as n from core.attempts where task_id = $1 and agent_id = $2", [task, agent])).toEqual([{ n: 2 }]);
+    expect(await parked(w, agent, task)).toBe(false);
+  });
+}
+
+for (const unfinished of [{ why: "couldn't start", code: "no_start", cause: "failed" }, { why: "a tool is gone", code: "tools_failing", cause: "failed", disposition: "park" }] as const)
+test(`a failure another run would only repeat parks at once: ${unfinished.why}`, async () => {
+  const w = await start();
+  const agent = await w.agent("a");
+  w.bodies.set(agent, async () => ({ stopped: "**Failed**", unfinished }));
   const task = await w.task(agent);
   await w.settled(task);
   expect(await parked(w, agent, task)).toBe(true);
@@ -91,11 +129,12 @@ for (const s of sends) {
     await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [w.ws]);
     await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
     w.bodies.set(agent, async (a) => {
+      if (calls.length) return { reply: "Done." };
       await a.tool("send", { connection: "chat", tool: "send", args: { text: `hello ${calls.length}` } });
       return timedOut;
     });
     const task = await w.task(agent);
-    await w.settled(task);
+    await w.settled(task, s.retried ? 2 : 1);
     expect(await parked(w, agent, task)).toBe(!s.retried);
     expect(calls).toHaveLength(1);
     expect((await said(w, task)).includes("**Timed out.**")).toBe(!s.retried);
@@ -158,12 +197,9 @@ for (const via of ["slack", "telegram_bot", "whatsapp"]) {
     await w.settled(chat, 2);
     expect(await relayed()).toEqual([["reply", via, FAILED]]);
     expect(await said(w, chat)).toEqual([FAILED]);
-    // A fault with no words of its own (required tools gone): silent once, then said.
-    w.bodies.set(agent, async () => ({ unfinished: { why: "required scoped tools are unavailable", code: "tools_failing", cause: "failed" } }));
+    // A fault with no words of its own: said only after its retry.
+    w.bodies.set(agent, async () => ({ unfinished: { why: "timed out", code: "timeout", cause: "failed" } }));
     await ask("And now?");
-    await w.settled(chat, 3);
-    expect(await relayed()).toHaveLength(1);
-    await later(w);
     await w.settled(chat, 4);
     expect(await relayed()).toEqual([["reply", via, FAILED], ["reply", via, FAILED]]);
     expect(await said(w, chat)).toEqual([FAILED, FAILED]);
@@ -175,22 +211,24 @@ for (const again of ["answers", "fails the same way"] as const) {
     const w = await start();
     const agent = await w.agent("a");
     const seen: unknown[][] = [];
-    w.bodies.set(agent, async (a) => (seen.push(a.inputs.map((n) => n.body)), seen.length === 1 || again !== "answers" ? timedOut : { reply: "Done." }));
+    w.bodies.set(agent, async (a) => (seen.push(a.inputs.map((n) => n.body)), seen.length < 3 || again !== "answers" ? quick : { reply: "Done." }));
     const task = await w.task(agent);
-    await w.settled(task);
+    await w.settled(task, 2);
     // The clock never moves: only the message starts it.
     await w.core.pass();
-    expect(await w.attempts(task)).toHaveLength(1);
+    expect(await w.attempts(task)).toHaveLength(2);
     await w.tx((x) => comment(x, task, { body: "Use the staging copy.", by: w.owner }));
-    await w.settled(task, 2);
-    expect(seen[1]).toContainEqual(expect.objectContaining({ kind: "comment", body: "Use the staging copy." }));
-    // The message earned one more silent try, and only one.
-    expect(await said(w, task)).toEqual(again === "answers" ? ["Done."] : []);
+    await w.settled(task, 3);
+    expect(seen[2]).toContainEqual(expect.objectContaining({ kind: "comment", body: "Use the staging copy." }));
+    for (let n = 4; again !== "answers" && n <= 8; n++) {
+      // The message earned its own five tries, all unsaid.
+      expect(await said(w, task)).toEqual([]);
+      await later(w);
+      await w.settled(task, n);
+    }
     await later(w);
-    if (again !== "answers") await w.settled(task, 3);
-    await later(w);
-    expect(await said(w, task)).toEqual([again === "answers" ? "Done." : "**Timed out.**"]);
-    expect(await w.attempts(task)).toHaveLength(again === "answers" ? 2 : 3);
+    expect(await said(w, task)).toEqual([again === "answers" ? "Done." : "**Stopped.**"]);
+    expect(await w.attempts(task)).toHaveLength(again === "answers" ? 3 : 8);
     expect(await parked(w, agent, task)).toBe(again !== "answers");
   });
 }
@@ -203,9 +241,10 @@ test("a message that came while the run was failing starts its retry at once; a 
   let runs = 0;
   w.bodies.set(agent, async (a) => {
     if (a.task !== on) return {};
-    if (runs++) return { reply: "Done." };
-    await write(a.task);
-    return timedOut;
+    // The first retry starts at once whatever came: the second run is the one that waits.
+    if (++runs > 2) return { reply: "Done." };
+    if (runs === 2) await write(a.task);
+    return quick;
   });
   const go = async (fn: typeof write) => {
     runs = 0;
@@ -215,7 +254,7 @@ test("a message that came while the run was failing starts its retry at once; a 
     // The task's own run may have begun before it was named here: the owner's word starts the one that counts.
     await w.settled(task);
     if (!runs) await w.tx((x) => comment(x, task, { body: "Go.", by: w.owner }));
-    await until("the failed run", async () => (await w.attempts(task)).some((r) => r.state === "failed"));
+    await until("the failed run", async () => (await w.attempts(task)).filter((r) => r.state === "failed").length === 2);
     return task;
   };
   const said1 = await go((task) => w.tx((x) => comment(x, task, { body: "One more thing.", by: w.owner })));
@@ -237,30 +276,26 @@ test("a run that asked to close its task and then timed out is retried when late
     return { close: "done", reply: "Closed: merged.", unfinished: { why: "timed out", code: "timeout", cause: "failed" } };
   });
   const task = await w.task(agent);
-  await w.settled(task);
-  expect(await parked(w, agent, task)).toBe(false);
-  expect(await said(w, task)).toEqual([]);
-  w.clock.offsetMs += 120_000;
-  await w.core.pass();
   await w.settled(task, 2);
   expect(await said(w, task)).toEqual(["Done."]);
 });
 
-test("a kernel restart between the failure and its retry neither loses nor doubles it", async () => {
+test("a kernel restart between a failure and its retry neither loses nor repeats a count", async () => {
   const w = await start();
   const agent = await w.agent("a");
-  w.bodies.set(agent, async () => timedOut);
+  w.bodies.set(agent, async () => quick);
   const task = await w.task(agent);
-  await w.settled(task);
+  await w.settled(task, 2);
   await w.stop();
   worlds.pop();
   const again = await start({ restart: { db: w.db, ws: w.ws, ownerId: w.ownerId } });
-  again.bodies.set(agent, async () => timedOut);
+  again.bodies.set(agent, async () => quick);
+  for (let n = 3; n <= 6; n++) {
+    await later(again);
+    await again.settled(task, n);
+  }
   await later(again);
-  await again.settled(task, 2);
-  await later(again);
-  await later(again);
-  expect(await again.attempts(task)).toHaveLength(2);
+  expect(await again.attempts(task)).toHaveLength(6);
   expect(await parked(again, agent, task)).toBe(true);
 });
 

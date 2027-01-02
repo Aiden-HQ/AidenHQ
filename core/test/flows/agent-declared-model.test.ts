@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { AgentId } from "../../src/kinds/index.ts";
 import { createTask } from "../../src/work/index.ts";
 import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
-import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
 let w: LoopWorld | undefined;
@@ -57,7 +57,7 @@ test("a task's own model runs where its agent's pick is no longer listed; an eff
       await x.tx.query("update core.tasks set executor = $2 where id = $1", [t, JSON.stringify(executor)]);
       return t;
     });
-  l.replyAs(agent, { events: answer("Done on the task's model.") });
+  l.replyAs(agent, { events: calls(fnCall("c1", "core__task_get", "{}")) }, { events: answer("Done on the task's model.") });
   const own = await task("its own model", { model: OPENROUTER_PICKS.checker.model, provider: "openrouter" });
   await l.settled(own);
   expect((await l.specs(agent)).at(-1)).toMatchObject({ model: OPENROUTER_PICKS.checker.model, effort: "high" });

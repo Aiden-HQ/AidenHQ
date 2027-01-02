@@ -11,6 +11,7 @@ import { answer } from "../fake-openrouter.ts";
 import { codeHostFor, localCodeHost, markUntrusted } from "../../src/sandbox/index.ts";
 import { recordPolicy } from "../../src/policy/index.ts";
 import { comment, createTask, itemOwner, resumeInstallLimit, resumeWait, startChat } from "../../src/work/index.ts";
+import { lastTry } from "../box-ends.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -271,16 +272,14 @@ test("a close a call asked for closes the task at the finish, and a timed-out bo
   expect((await l.comments(task)).map((c) => c.body)).toEqual(["Done: removed the stale branches."]);
 
   const t2 = await l.task(agent, { title: "Long job" });
-  await ends(l, await box(l, t2, 1), { exit: "timeout", final: "", harnessSession: "t2" });
+  const slow = await box(l, t2, 1);
+  await lastTry(l, t2);
+  await ends(l, slow, { exit: "timeout", final: "", harnessSession: "t2" });
   await l.settled(t2);
-  expect(await l.comments(t2)).toEqual([]);
-  await retryNow(l, t2);
-  await ends(l, await box(l, t2, 2), { exit: "timeout", final: "", harnessSession: "t2" });
-  await l.settled(t2, 2);
   expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("**Timed out.**");
   // A run that did not finish is no `done` run: its attempt is recorded failed, with why.
   const timeout = { state: "failed", why: "timed out", outcome: { kind: "failed", why: "timed out", code: "timeout" } };
-  expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [t2])).toEqual([timeout, timeout]);
+  expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [t2])).toEqual([timeout]);
   // Its item parks, still owed, and the owner's next word runs it again.
   expect((await l.pending(agent, t2))?.failed_rev).toBe("1");
   expect((await l.q("select state from core.attempts where task_id = $1", [task]))[0]?.state).toBe("done");
@@ -462,11 +461,10 @@ test("a chat whose run fails is told so in the chat, and an untrusted task's com
   const agent = await l.agent("aiden");
   const made = await l.tx((x) => startChat(x, agent, l.owner, "what changed today?"));
   if ("code" in made) throw new Error(made.why);
-  for (const n of [1, 2]) {
-    if (n === 2) await retryNow(l, made.task);
-    await ends(l, await box(l, made.task, n), { exit: "harness_failed", final: "", why: "codex app-server exited (1)", harnessSession: null });
-    await l.settled(made.task, n);
-  }
+  const only = await box(l, made.task, 1);
+  await lastTry(l, made.task);
+  await ends(l, only, { exit: "harness_failed", final: "", why: "codex app-server exited (1)", harnessSession: null });
+  await l.settled(made.task);
   const said = (await l.comments(made.task)).filter((c) => c.author.kind === "agent").map((c) => c.body);
   expect(said).toEqual(["**Failed**: codex app-server exited (1) It won't try again by itself: reply here to have it go on."]);
 
@@ -508,18 +506,14 @@ test("a final that wrote a tool call as DSML markup goes back up to twice saying
   const steward = await l.agent("steward");
   const parent = await l.tx((t) => createTask(t, { title: "Parent work", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner", hold: true }));
   const t2 = await l.tx((t) => createTask(t, { title: "Again", assignee: { agent }, parent, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
-  // The run is retried once, unsaid, before anyone hears.
-  for (const n of [1, 2, 3]) await ends(l, await box(l, t2, n), { exit: "done", final: leak, harnessSession: "t2" });
-  await l.settled(t2);
-  expect(await l.comments(t2)).toEqual([]);
-  await retryNow(l, t2);
-  await ends(l, await box(l, t2, 4), { exit: "done", final: leak, harnessSession: "t2" });
-  await ends(l, await box(l, t2, 5), { exit: "done", final: `Making the \`<tool_call>\` now.\n\n${leak}`, harnessSession: "t2" });
-  const last = await box(l, t2, 6);
+  await ends(l, await box(l, t2, 1), { exit: "done", final: leak, harnessSession: "t2" });
+  await ends(l, await box(l, t2, 2), { exit: "done", final: `Making the \`<tool_call>\` now.\n\n${leak}`, harnessSession: "t2" });
+  const last = await box(l, t2, 3);
+  await lastTry(l, t2);
   // The collected box's stored route is reported even when the settings would resolve another one now.
   await l.q("update core.sandboxes set provider = 'chatgpt', spec = spec || '{\"model\":\"other/model\",\"effort\":\"low\"}'::jsonb where id = $1", [last.id]);
   await ends(l, last, { exit: "done", final: leak, harnessSession: "t2" });
-  await l.settled(t2, 2);
+  await l.settled(t2);
   const said = (await l.comments(t2)).map((c) => c.body).join("\n");
   expect(said).toContain("wrote a tool call as text instead of making it");
   expect(said).not.toContain("DSML");
@@ -548,16 +542,17 @@ test("a run that looped on a tool call fails even when a later turn of it ends o
   await ends(l, await box(l, task, 1), { exit: "done", final: leak, harnessSession: "t" }, { calls: 62, failing: 1, looped: "the same tool call got the same answer 4 times in a row and was made again" });
   await ends(l, await box(l, task, 2), { exit: "done", final: "Blocked: my arguments never arrive.", harnessSession: "t" }, { calls: 1 });
   await l.settled(task);
-  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "its tool calls looped: the same tool call got the same answer 4 times in a row and was made again", code: "tool_loop" }]);
-  // It loops again on its retry: now the task says so, with what the agent said.
-  await retryNow(l, task);
-  await ends(l, await box(l, task, 3), { exit: "done", final: "Blocked: my arguments never arrive.", harnessSession: "t" }, { calls: 62, looped: "the same call again" });
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1 and state <> 'running'", [task])).toEqual([{ state: "failed", why: "its tool calls looped: the same tool call got the same answer 4 times in a row and was made again", code: "tool_loop" }]);
+  // It loops again on its last retry: now the task says so, with what the agent said.
+  const again = await box(l, task, 3);
+  await lastTry(l, task);
+  await ends(l, again, { exit: "done", final: "Blocked: my arguments never arrive.", harnessSession: "t" }, { calls: 62, looped: "the same call again" });
   await l.settled(task, 2);
   expect((await l.comments(task)).map((c) => c.body).join("\n")).toContain("The agent said: Blocked: my arguments never arrive.");
 }, 30_000);
 
 // How a run's end and its calls' state decide what it posts: each row is one task whose box ended by hand. `said` is what the
-// agent posted (replies and notices, in order); `fault`: the run is retried once first, and fails the same way; every other row is one box only (a run that made calls, or said nothing on purpose, is not sent back).
+// agent posted (replies and notices, in order); `fault`: a retry would follow, so the row is its last one; every other row is one box only (a run that made calls, or said nothing on purpose, is not sent back).
 const outcomes: { title: string; end: Record<string, unknown>; run?: Record<string, unknown>; stop?: string; said: (string | RegExp)[]; failed?: string | null; status?: string; fault?: true }[] = [
   { title: "NO_REPLY posts nothing", end: { exit: "done", final: "NO_REPLY" }, said: [] },
   { title: "a trailing NO_REPLY line is a note", end: { exit: "done", final: "Noted the deploy.\nNO_REPLY" }, said: ["Noted the deploy."] },
@@ -578,20 +573,17 @@ for (const row of outcomes) {
     const l = await codexWorld();
     const agent = await l.agent("aiden");
     const task = await l.task(agent, { title: "Outcome" });
-    const runs = row.fault ? 2 : 1;
-    for (let n = 1; n <= runs; n++) {
-      if (n > 1) await retryNow(l, task);
-      const b = await box(l, task, n);
-      if (row.stop) await l.q("update core.sandboxes set stop_reason = $2 where id = $1", [b.id, row.stop]);
-      await ends(l, b, { harnessSession: "t", ...row.end }, { calls: 1, worked: false, created: 0, ...row.run });
-      await l.settled(task, n);
-    }
+    const b = await box(l, task, 1);
+    if (row.fault) await lastTry(l, task);
+    if (row.stop) await l.q("update core.sandboxes set stop_reason = $2 where id = $1", [b.id, row.stop]);
+    await ends(l, b, { harnessSession: "t", ...row.end }, { calls: 1, worked: false, created: 0, ...row.run });
+    await l.settled(task);
     const said = (await l.comments(task)).map((c) => c.body);
     expect(said).toHaveLength(row.said.length);
     row.said.forEach((want, i) => (typeof want === "string" ? expect(said[i]).toBe(want) : expect(said[i]).toMatch(want)));
     if (row.failed !== undefined) expect((await l.q("select why from core.attempts where task_id = $1", [task]))[0]?.why).toBe(row.failed);
     if (row.status) expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe(row.status);
-    expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n).toBe(runs);
+    expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n).toBe(1);
   }, 30_000);
 }
 
@@ -613,12 +605,12 @@ test("a turn that ends with no words goes back on its thread up to twice, in a c
   expect((await l.comments(chat)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toEqual(["It is live."]);
 
   const task = await l.task(agent, { title: "Check the deploy" });
-  for (const n of [1, 2, 3]) await ends(l, await box(l, task, n), empty);
+  for (const n of [1, 2]) await ends(l, await box(l, task, n), empty);
+  const last = await box(l, task, 3);
+  await lastTry(l, task);
+  await ends(l, last, empty);
   await l.settled(task);
   expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "ended without a reply", code: "no_reply" }]);
-  await retryNow(l, task);
-  for (const n of [4, 5, 6]) await ends(l, await box(l, task, n), empty);
-  await l.settled(task, 2);
   expect((await l.comments(task)).map((c) => c.body)).toEqual([expect.stringMatching(/^\*\*Stopped before finishing:\*\*/)]);
 }, 30_000);
 
@@ -636,14 +628,17 @@ test("the person's next message earns a run its own silent retry: they hear of a
   const said = async () => (await l.comments(chat)).filter((c) => c.author.kind === "agent").map((c) => c.body);
   await emptyRun(1);
   expect(await said()).toEqual([]);
-  await retryNow(l, chat);
-  await emptyRun(2);
+  const next = await box(l, chat, boxes + 1);
+  await lastTry(l, chat);
+  await ends(l, next, { exit: "done", final: "", harnessSession: "t" });
+  boxes++;
+  for (let t = 0; t < 2; t++) await ends(l, await box(l, chat, ++boxes), { exit: "done", final: "", harnessSession: "t" });
+  await l.settled(chat, 2);
   const stopped = [expect.stringMatching(/^\*\*Stopped before finishing:\*\*/)];
   expect(await said()).toEqual(stopped);
   await l.tx((x) => comment(x, chat, { body: "continue", by: l.owner }));
   await emptyRun(3);
   expect(await said()).toEqual(stopped);
-  await retryNow(l, chat);
   await ends(l, await box(l, chat, ++boxes), { exit: "done", final: "Anyone in the org.", harnessSession: "t" });
   await l.settled(chat, 4);
   expect(await said()).toEqual([...stopped, "Anyone in the org."]);
@@ -836,7 +831,7 @@ test("a security-scoped run naming the product repo is told to hand the finding 
   expect(mixedNote).toContain("work in any other repository named by the task goes ahead as usual");
 }, 30_000);
 
-test("any agent's run that only wrote a message, with no tool call, goes back once and is retried once, then fails saying so", async () => {
+test("any agent's run that only wrote a message, with no tool call, goes back once, then fails saying so", async () => {
   const l = await codexWorld();
   const crew = await l.agent("intake");
   const task = await l.task(crew, { title: "Read the three Linear issues and the Notion page" });
@@ -845,12 +840,9 @@ test("any agent's run that only wrote a message, with no tool call, goes back on
   await ends(l, first, { exit: "done", final: "I'll read the issues and the page.", harnessSession: "t", steps: 0 }, { calls: 0 });
   const second = await box(l, task, 2);
   expect(second.spec.prompt).toStartWith("You wrote a message and stopped, but nothing is done");
+  await lastTry(l, task);
   await ends(l, second, { exit: "done", final: "Reading them now.", harnessSession: "t", steps: 0 }, { calls: 0 });
   await l.settled(task);
-  expect(await l.comments(task)).toEqual([]);
-  await retryNow(l, task);
-  for (const n of [3, 4]) await ends(l, await box(l, task, n), { exit: "done", final: "Reading them now.", harnessSession: "t", steps: 0 }, { calls: 0 });
-  await l.settled(task, 2);
   const said = (await l.comments(task)).map((c) => c.body).join("\n");
   expect(said).toContain("without using a tool");
   expect(said).not.toContain("Reading them now.");
@@ -1128,7 +1120,7 @@ test("a chat turn sent back for only promising keeps what it already learned of 
   expect(second.spec.prompt).toContain("Answer now, or file the work with task_create");
   await ends(l, second, { exit: "done", final: "Revenue was up 12%.", harnessSession: "thread-k" }, { calls: 1 });
   await l.settled(made.task);
-  expect(await l.q("select state, why from core.attempts where task_id = $1", [made.task])).toEqual([{ state: "failed", why: `its tool calls looped: ${looped}` }]);
+  expect(await l.q("select state, why from core.attempts where task_id = $1 and state <> 'running'", [made.task])).toEqual([{ state: "failed", why: `its tool calls looped: ${looped}` }]);
 }, 30_000);
 
 test("a chat answer that only promises is still checked after DSML re-prompts", async () => {
@@ -1202,16 +1194,17 @@ test("a scoped run ends failed before launch when a required granted tool is dri
   await l.q("update core.tools set drift = $3 where workspace_id = $1 and connection = $2 and tool = 'intake_items'", [l.ws, "catalog", reason]);
   const task = await l.tx((x) => createTask(x, { title: "Decide the item", assignee: { agent }, by: l.owner, authority: "owner", tools: ["catalog.intake_items"] }));
 
-  await l.settled(task);
-  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([
-    { state: "failed", why: `required scoped tools are unavailable: catalog.intake_items (${reason})`, code: "tools_failing" },
-  ]);
+  // The first retry starts at once, the next waits.
+  await l.settled(task, 2);
+  const failed = { state: "failed", why: `required scoped tools are unavailable: catalog.intake_items (${reason})`, code: "tools_failing" };
+  expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([failed, failed]);
   expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n).toBe(0);
   expect(await l.q("select count(*)::int as n from core.contexts c join core.attempts a on a.workspace_id = c.workspace_id and a.work_item = c.work_item where a.task_id = $1", [task])).toEqual([{ n: 0 }]);
 
   await l.q("update core.tools set drift = null where workspace_id = $1 and connection = 'catalog' and tool = 'intake_items'", [l.ws]);
   // The tool is back by the time the run is retried, so nobody hears of it.
   expect(await l.comments(task)).toEqual([]);
+  await lastTry(l, task);
   await retryNow(l, task);
   const recovered = await box(l, task, 1);
   const stored = await l.q(
@@ -1220,7 +1213,13 @@ test("a scoped run ends failed before launch when a required granted tool is dri
   );
   expect(z.array(z.object({ connection: z.string(), tool: z.string() }).loose()).parse(stored[0]?.tools)).toContainEqual(expect.objectContaining({ connection: "catalog", tool: "intake_items" }));
   await ends(l, recovered, { exit: "done", final: "Done.", harnessSession: "thread-recovered" });
-  await l.settled(task, 2);
+  await l.settled(task, 3);
+
+  // A tool its vendor dropped is as gone on a retry: parked at once.
+  await l.q("update core.tools set drift = 'tool intake_items is gone upstream' where workspace_id = $1 and connection = 'catalog' and tool = 'intake_items'", [l.ws]);
+  const dropped = await l.tx((x) => createTask(x, { title: "Decide the next item", assignee: { agent }, by: l.owner, authority: "owner", tools: ["catalog.intake_items"] }));
+  await l.settled(dropped);
+  expect((await l.pending(agent, dropped))?.failed_rev).not.toBeNull();
 }, 30_000);
 
 test("a scoped run ignores drifted tools outside its scope or without a grant", async () => {

@@ -404,9 +404,6 @@ test("a run that times out is retried once and its result lands once; one that f
 
     // The first run: retried unsaid, then its result.
     const first = await newest();
-    await w.settled(first);
-    expect(await lines()).toEqual([]);
-    await later();
     await w.settled(first, 2);
     expect(await lines()).toEqual([result]);
     expect(await relayed()).toEqual([["reply", "telegram_bot", result]]);
@@ -414,8 +411,6 @@ test("a run that times out is retried once and its result lands once; one that f
     // What the failed try had noted is not taken for the result.
     ends = [timedOut, {}];
     await press("quiet");
-    await w.settled(await newest());
-    await later();
     await w.settled(await newest(), 2);
     expect((await lines()).at(-1)).toContain("Nothing to report this time.");
 
@@ -425,12 +420,7 @@ test("a run that times out is retried once and its result lands once; one that f
       const before = (await lines()).length;
       await press(request);
       const run = await newest();
-      await w.settled(run);
-      if (with_.length > 1) {
-        expect(await lines()).toHaveLength(before);
-        await later();
-        await w.settled(run, 2);
-      }
+      await w.settled(run, with_.length);
       await later();
       expect(await w.attempts(run)).toHaveLength(with_.length);
       expect((await lines()).slice(before)).toEqual([`**Tickets**\n\nI couldn't finish this run. [See why](#/t/${run})`]);
