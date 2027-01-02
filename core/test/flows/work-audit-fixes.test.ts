@@ -16,33 +16,6 @@ afterEach(async () => {
   l = undefined;
 });
 
-test("a merge never gives a live wait another task's question, and the answer lands on the wait Home names", async () => {
-  const x = (w = await boardWorld());
-  const ask = async (key: string, question: string) => {
-    const agent = await x.agent(key);
-    x.bodies.set(agent, async (a) => {
-      if (a.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) await a.ask("q", question);
-      return {};
-    });
-    const id = await x.task(agent, { title: key });
-    await until("ask", async () => (await x.q("select waiting_on from core.tasks where id = $1", [id]))[0]?.waiting_on?.wait);
-    return id;
-  };
-  const target = await ask("vendor", "Which vendor?");
-  const from = await ask("date", "Which date?");
-  const Row = z.object({ question: z.object({ text: z.string() }), wait: z.string() });
-  const row = async () => {
-    const home = z.object({ needs: z.object({ rows: z.array(z.object({ task: z.object({ id: z.string() }).nullable() }).loose()) }) }).parse((await x.call("GET", "/api/home")).body);
-    return Row.parse(home.needs.rows.find((r) => r.task?.id === target));
-  };
-  const before = await row();
-  expect((await x.call("POST", "/api/tasks/:id/merge", { params: { id: from }, input: { into: target } })).status).toBe(200);
-  const after = await row();
-  expect([after.question.text, after.wait]).toEqual(["Which vendor?", before.wait]);
-  const detail = z.object({ waiting: z.object({ questions: z.array(z.object({ question: z.string() })) }) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: target } })).body);
-  expect(detail.waiting.questions.map((q) => q.question)).toEqual(["Which vendor?"]);
-});
-
 test("an agent's recurring task takes the same cron rule as the Board: five fields, aliases and a line that runs", async () => {
   const x = (l = await loopWorld());
   const rhea = await x.agent("rhea");

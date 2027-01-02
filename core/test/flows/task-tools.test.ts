@@ -280,15 +280,14 @@ test("task_approvals lists the writes filed on a task with their decision", asyn
   expect(again.out[0]).toContain("decision: pending");
 }, 30_000);
 
-test("granted tools: task_stale, task_recurring and task_merge work only by grant, and act on the owner's tasks", async () => {
+test("granted tools: task_stale and task_recurring work only by grant, and act on the owner's tasks", async () => {
   const l = (w = await fresh());
   const rhea = await l.agent("rhea");
   const plain = await l.agent("plain");
-  await grantCore(l, rhea, "task_stale", "task_recurring", "task_merge");
+  await grantCore(l, rhea, "task_stale", "task_recurring");
   const stale = await ownerTask(l, "Old idea");
   await l.q("update core.tasks set stale_at = now(), updated_at = now() - interval '15 days' where id = $1", [stale]);
   const weekly = await ownerTask(l, "Weekly team update");
-  const dup = await ownerTask(l, "Weekly team update (again)");
 
   const r = await run(
     l,
@@ -298,7 +297,6 @@ test("granted tools: task_stale, task_recurring and task_merge work only by gran
     ["task_recurring", { task: await numberOf(l, weekly), action: "set", cron: "0 9 * * 1", tz: "Asia/Dubai" }],
     ["task_recurring", { task: await numberOf(l, weekly), action: "set", cron: "0 10 * * 1", tz: "Asia/Dubai" }],
     ["task_recurring", { task: await numberOf(l, weekly), action: "run_now" }],
-    ["task_merge", { task: await numberOf(l, dup), into: await numberOf(l, weekly) }],
   );
   expect(r.out[0]).toContain("Old idea (15 days)");
   expect(r.out[1]).toContain("repeats on schedule");
@@ -307,8 +305,6 @@ test("granted tools: task_stale, task_recurring and task_merge work only by gran
   expect(r.out[2]).toContain("revisions: cron 0, tz 0, paused 0");
   expect(r.out[3]).toContain("run started");
   expect(await l.q("select count(*)::int as n from core.tasks where title = 'Weekly team update' and assignee_agent_id = $1", [rhea])).toEqual([{ n: 1 }]);
-  expect(r.out[4]).toContain("merged");
-  expect(await l.q("select status, merged_into from core.tasks where id = $1", [dup])).toEqual([{ status: "cancelled", merged_into: weekly }]);
 
   const p = await run(l, plain, () => agentTask(l, plain), ["task_stale", {}]);
   expect(p.out[0]).toContain("unknown_tool");

@@ -225,7 +225,8 @@ export type ScopeEffect =
   | { kind: "ingest_run"; status: "gap" | "retired" | null; detail?: string; error?: string; failure?: IngestFailure; finished?: boolean; drop?: true; keepRunning?: true; run?: string }
   | { kind: "purge" }
   // Resolves the scope's open `window_expired` rows inside `from`..`to` that overlap none of `except` (what the walk could not serve).
-  | { kind: "resolve_window"; from: string; to: string; except: { from: string; to: string }[] };
+  // An owed walk (every reconnect starts one) is recorded only when it resolved one; a rebuild always is.
+  | { kind: "resynced"; from: string; to: string; except: { from: string; to: string }[]; owed: boolean };
 
 export type ScopeEvent =
   // S1 / S11: `scopes()` declares it (a retired scope restarts). `owe`: where a new scope's reading starts owed (a scope the
@@ -353,9 +354,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       } else if (e.done) {
         // A walk that read nothing cannot claim the range was resynced; it ends the walk and leaves any open gap for Resync.
         if (s.resync && !e.unread) {
-          const except = [...(s.resync.lost ?? []), ...lost];
-          effects.push({ kind: "event", event: "source.resynced", body: { from: s.resync.from, to: s.resync.to } }, { kind: "resolve_window", from: s.resync.from, to: s.resync.to, except });
-          effects.push({ kind: "disposition", d: { outcome: "resynced", why: `resynced ${s.resync.from} to ${s.resync.to}`, detail: { from: s.resync.from, to: s.resync.to } } });
+          effects.push({ kind: "resynced", from: s.resync.from, to: s.resync.to, except: [...(s.resync.lost ?? []), ...lost], owed: s.resync.owed === true });
         }
         next = { ...next, state: "live", history: null, resync: null, historyRetryAt: null };
       } else {

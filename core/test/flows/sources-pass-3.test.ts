@@ -85,7 +85,6 @@ test("a replay on a scope in an authorization wait owes the range and clears the
     const after = await s.scope();
     expect(after.auth).toBeNull();
     expect(await s.events()).toEqual(["acct/message:c1/old"]);
-    expect((await s.dispositions()).map((d) => d.outcome)).toContain("resynced");
   }), 60_000);
 test("a resync clears a run of refusals still under the bound, so the next refusal is not the third", () =>
   run({ historyDays: 7 }, async (s, v) => {

@@ -3,7 +3,7 @@ import { CODE, CODING_TOOLS } from "../../sandbox/index.ts";
 import { AgentId, TaskId, Actor, type Authority, type Refusal, ownerSaid, CLOSED_TASK, OPEN_TASK, refuse } from "../../kinds/index.ts";
 
 
-import { askAndWait, asked, askedInRun, assign, comment, ownerGate, questionBrake, questionRoute, questionTarget, subjectOf, block, chatTask, claimOnce, createRepeat, createTask, claimEffect, edit, merge, plan, recordEffect, recur, repeatWords, runNow, snooze, stopRecurring, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords, passOn } from "../../work/index.ts";
+import { askAndWait, asked, askedInRun, assign, comment, ownerGate, questionBrake, questionRoute, questionTarget, subjectOf, block, chatTask, claimOnce, createRepeat, createTask, claimEffect, edit, plan, recordEffect, recur, repeatWords, runNow, snooze, stopRecurring, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords, passOn } from "../../work/index.ts";
 import { cap } from "../fence.ts";
 import { error, formMarker, ok, infoByNumber, type Handlers, choicesText, infoById, type Info, task, answer, isRefusal, refused, LIST_MAX } from "../core-kit.ts";
 import { ownerId } from "../../identity/index.ts";
@@ -275,27 +275,6 @@ export const TASK_OPS = {
         if (typeof made !== "string") return made;
         const next = z.date().parse((await w.tx.query("select next_at from core.schedules where workspace_id = $1 and id = $2", [ws, made])).rows[0]?.next_at);
         return { text: `task #${t.number} repeats on schedule ${made}; the next run is ${slotWords(next, tz, w.now(), timeFormat)}` };
-      }),
-    );
-  }),
-  task_merge: task(async ({ ws, ownerAct }, p) => {
-    return answer(
-      ownerAct(async (w, by) => {
-        const from = await infoByNumber(w.tx, ws, p.task);
-        const into = await infoByNumber(w.tx, ws, p.into);
-        if (!from || !into) return refused("unknown_task", "no such task");
-        if (!from.owner_held || !into.owner_held) return refused("owner_task_only", "you merge only the owner's tasks");
-        if (closed(from) || closed(into)) return refused("closed", "both tasks must be open");
-        if (from.schedule_id) return refused("recurring", `task #${from.number} repeats; stop its schedule first`);
-        // A coding agent's work (its workspace and branches) doesn't move: an open part held by an agent granted a coding tool.
-        const working = await w.tx.query(
-          `select 1 from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and ${OPEN_TASK("t")} and exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = t.assignee_agent_id and g.connection = $3 and g.tool = any($4::text[]))`,
-          [ws, from.id, CODE, CODING_TOOLS],
-        );
-        if (working.rowCount) return refused("agent_work", `an Engineer still works under task #${from.number}: merge the other task into it instead`);
-        const r = await merge(w, from.id, into.id, by.actor);
-        if (isRefusal(r)) return r;
-        return { text: `merged task #${from.number} into #${into.number}` };
       }),
     );
   }),

@@ -200,7 +200,7 @@ const stallKey = (task: string, agent: string, stage: "wake" | "move") => `incid
 // An incident task whose assignee has nothing of its own to wait for: no running attempt (a run spawned and not yet started is not one), no timed wake, no open fact wait, no
 // reachable blocker or child (the outgoing waits of work/unarmed-sql.ts; a queued run that never started is the stall, not a wait),
 // and no wait on the owner. Whether other tasks wait ON it is no exemption: that is when a stall costs most.
-const NOT_WAITING = `t.status = 'open' and t.merged_into is null
+const NOT_WAITING = `t.status = 'open'
   and not exists (select 1 from core.attempts x where x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'running')
   and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id)
   and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null and f.agent_id = t.assignee_agent_id)

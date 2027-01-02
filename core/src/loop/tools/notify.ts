@@ -49,8 +49,9 @@ export const NOTIFY_HANDLERS = {
     // A closed task the message names, in its words, detail or question texts, carries its status now (one-tap answers stay the owner's words).
     const noted = await store.tx(async (tx) => {
       const note = (t: string) => annotateClosedTasks(tx, ws, t);
-      const questions = p.questions ? await Promise.all(p.questions.map(async (q) => ({ ...q, question: await note(q.question) }))) : undefined;
-      return { ...p, text: await note(p.text), ...(p.detail ? { detail: await note(p.detail) } : {}), ...(questions ? { questions } : {}) };
+      const questions: NonNullable<typeof p.questions> = [];
+      for (const q of p.questions ?? []) questions.push({ ...q, question: await note(q.question) });
+      return { ...p, text: await note(p.text), ...(p.detail ? { detail: await note(p.detail) } : {}), ...(p.questions ? { questions } : {}) };
     });
     const notice = noticeOf(noted, kind);
     if ("tooLong" in notice) return error("too_long", `the message with its detail and questions is ${notice.tooLong} characters, over ${NOTICE_TEXT}: shorten the text or the detail`);

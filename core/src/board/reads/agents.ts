@@ -257,7 +257,7 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, user: 
   const tasks = await tx.query(
     `select id, number, title, status, updated_at from (
        select id, number, title, status, updated_at, row_number() over (partition by ${CLOSED_TASK()} order by updated_at desc) as n
-       from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and merged_into is null and chat_agent is null
+       from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and chat_agent is null
      ) x where n <= 20 order by updated_at desc`,
     [ws, profile.id],
   );
@@ -359,7 +359,7 @@ export async function trialOf(tx: Tx, ws: WorkspaceId, keys: string[], module: s
   const state = latest.some((r) => r.state === "running") ? "running" : latest.every((r) => r.state === "done") ? "done" : "failed";
   const found = (
     await tx.query(
-      `select t.number, t.title from core.tasks t where t.workspace_id = $1 and t.merged_into is null and t.created_by->>'kind' = 'agent'
+      `select t.number, t.title from core.tasks t where t.workspace_id = $1 and t.created_by->>'kind' = 'agent'
          and t.created_by->>'attempt' in (select a.id from core.attempts a where a.workspace_id = $1 and a.task_id = any($2::uuid[])) order by t.created_at desc limit 5`,
       [ws, tasks],
     )
@@ -425,7 +425,7 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
   const done = (
     await tx.query(
       `select t.id, t.number, t.title, max(l.at)::date::text as day from events.log l join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
-       where l.workspace_id = $1 and l.kind = 'task.done' and l.at >= $3::date::timestamptz and t.assignee_agent_id = $2 and t.status = 'done' and t.merged_into is null
+       where l.workspace_id = $1 and l.kind = 'task.done' and l.at >= $3::date::timestamptz and t.assignee_agent_id = $2 and t.status = 'done'
        group by t.id, t.number, t.title order by max(l.at) desc`,
       [ws, agent, prior],
     )

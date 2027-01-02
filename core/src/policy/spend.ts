@@ -548,7 +548,7 @@ export async function cappedTasks(tx: Tx, ws: WorkspaceId, o: { now: Date; timez
        from core.tasks t join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
        join lateral (select a.state, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc limit 1) l
          on l.state = 'failed' and l.why like $4 || '%'
-       where t.workspace_id = $1 and ${OPEN_TASK("t")} and t.merged_into is null
+       where t.workspace_id = $1 and ${OPEN_TASK("t")}
          and ${FAILED("p")} and p.item is not null)
      select o.id as task, o.agent_id as agent from o
      where ${taskSpent("o.id", "o.since")} < $5::numeric`,
@@ -572,7 +572,7 @@ export async function installLimitTasks(tx: Tx, ws: WorkspaceId, limits: Limits)
        where a.workspace_id = t.workspace_id and a.task_id = t.id
        order by a.started_at desc, a.id desc limit 1
      ) l on l.outcome->>'code' = 'spend_limit'
-     where t.workspace_id = $1 and ${OPEN_TASK("t")} and t.merged_into is null
+     where t.workspace_id = $1 and ${OPEN_TASK("t")}
        and ${PARKED("p")} and p.item is not null
      order by t.id, l.ended_at desc, p.item`,
     [ws],

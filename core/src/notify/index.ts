@@ -424,7 +424,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
   const { rows } = await tx.query(
     // An owner task's wait began when the first agent task blocked on it (else when it was last touched), an ask's when it was asked.
     `select count(*) as n, min(coalesce((select min(b.since) from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id), t.updated_at)) as since from core.tasks t
-     where t.workspace_id = $1 and t.merged_into is null and (
+     where t.workspace_id = $1 and (
        (t.assignee_user_id in (select id from core.users where workspace_id = $1 and role = 'owner') and ${OPEN_TASK("t")} and ${blocksAgentWork("t")})
        or (t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner'
          and t.waiting_on->>'wait' is distinct from 'import:chat'))`,

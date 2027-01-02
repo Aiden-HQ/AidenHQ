@@ -8,8 +8,8 @@ import { z } from "zod";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
-import type { AttemptCtx } from "../../src/work/index.ts";
 import { fakeMcp, type FakeTool } from "../fakes/mcp-server.ts";
+import { writing } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
@@ -172,8 +172,6 @@ async function setup(o: { review?: ReviewHook; credential?: boolean } = {}) {
 }
 
 // One task whose attempt makes one tool call; resolves with its result.
-// An agent woken to settle a write its checks could not confirm only looks: it never makes the call again.
-const writing = (f: (a: AttemptCtx) => Promise<object>) => async (a: AttemptCtx) => (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "write.unresolved") ? {} : f(a));
 async function call(w: HostWorld, agent: AgentId, c: { connection: string; tool: string; args: unknown }): Promise<{ result: ToolResult; task: TaskId }> {
   let result: ToolResult | undefined;
   w.bodies.set(agent, writing(async (a) => ((result = await a.tool(c.tool, c)), {})));

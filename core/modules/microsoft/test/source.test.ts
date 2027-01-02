@@ -74,7 +74,7 @@ test("microsoft: a Sent Items copy of an agent's outlook_send is skipped, and a 
     expect(s2.internetMessageHeaders.map((h) => h.name)).toContain(SEND_HEADER);
     await s.connect();
     await s.settle();
-    // The kernel's retention may run at any moment of a pass (its first tick comes with the connect): the log's events carry the
+    // The kernel prunes hourly, at any moment of a pass: the log's events carry the
     // kernel's clock, so the pruning of a clock that stands in 2030 leaves what this pass just stored.
     await prune(s.w.core.store, s.w.ws, new Date(s.now().getTime() - 14 * 86_400_000));
     await checkExpected(s, expectedMicrosoft);
@@ -93,7 +93,7 @@ test("microsoft: a lost mail delta link restarts from now and the recovery walk 
     await until("the recovery walk announces the window's mail", async () => (await log(s)).length === 2);
     expect((await log(s)).map((e) => e.id).sort()).toEqual([`msg:${hash(MAIL, "R1")}`, `msg:${hash(MAIL, "R2")}`].sort());
     expect((await log(s)).every((e) => e.body.recovered === true)).toBe(true);
-    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired", "resynced"]);
+    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired"]);
     const row = await scope(s, "mail:inbox");
     expect(row.live).toMatchObject({ kind: "token", token: expect.stringContaining("r2") });
     expect(row.state).toBe("live");
@@ -106,12 +106,12 @@ test("microsoft: a lost OneDrive delta link restarts from now and the recovery w
     await s.connect();
     await s.settle();
     await s.advance(2 * 60_000);
-    // The files are announced before the walk's last commit, which records it as resynced.
+    // The files are announced before the walk's last commit.
     await until("the recovery walk announces the window's files and ends", async () => (await log(s)).length === 2 && (await scope(s, "drive")).resync === null);
     // The walk lists the drive and keeps the files modified inside the owed window; the one modified a day before stays silent.
     expect((await log(s)).map((e) => e.id).sort()).toEqual([`file:${hash(MAIL, "N1", "n1")}`, `file:${hash(MAIL, "N2", "n2")}`].sort());
     expect((await log(s)).every((e) => e.body.recovered === true)).toBe(true);
-    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired", "resynced"]);
+    expect((await s.dispositions()).map((d) => d.outcome)).toEqual(["repaired"]);
     const row = await scope(s, "drive");
     expect(row.live).toMatchObject({ kind: "token", token: expect.stringContaining("x2") });
     expect(row.state).toBe("live");

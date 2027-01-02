@@ -88,10 +88,10 @@ export function codexInbox(d: { store: Store; attests(connection: string): boole
   const readBefore = async (tx: Tx, c: { ws: string; item: string; sandbox: string }) => {
     const { rows } = await tx.query(
       `select e.run_state from core.sandboxes e, core.sandboxes s
-       where s.workspace_id = $1 and s.id = $3 and e.workspace_id = s.workspace_id and e.work_item = $2 and e.spec->>'mode' = 'agent' and e.created_at < s.created_at
+       where s.workspace_id = $1 and s.id = $3 and e.workspace_id = s.workspace_id and e.task_id = s.task_id and e.work_item = $2 and e.spec->>'mode' = 'agent' and e.created_at < s.created_at
          and e.result->>'harnessSession' is not null
          and e.result->>'harnessSession' = (select p.result->>'harnessSession' from core.sandboxes p
-           where p.workspace_id = $1 and p.work_item = $2 and p.spec->>'mode' = 'agent' and p.created_at < s.created_at
+           where p.workspace_id = $1 and p.task_id = s.task_id and p.work_item = $2 and p.spec->>'mode' = 'agent' and p.created_at < s.created_at
              and p.result->>'harnessSession' is not null order by p.created_at desc limit 1)`,
       [c.ws, c.item, c.sandbox],
     );

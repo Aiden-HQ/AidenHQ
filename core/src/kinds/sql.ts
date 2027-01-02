@@ -16,6 +16,9 @@ export const CLOSED_TASK = (t?: string): string => `${col(t, "status")} in ('don
 export const STANDING = (t?: string): string =>
   `(${col(t, "chat_agent")} is not null or coalesce(${col(t, "created_by")}->>'kind' = 'agent' and ${col(t, "created_by")}->>'standing' = 'true', false) or exists (select 1 from core.subscriptions s where s.workspace_id = ${col(t, "workspace_id")} and s.task_id = ${col(t, "id")}))`;
 
+/** A routine's feed task: it stays open, and every run on its events adds to it. */
+export const FEED_TASK = (t?: string): string => `coalesce(${col(t, "created_by")}->>'kind' = 'schedule' and ${col(t, "created_by")}->>'standing' = 'true', false)`;
+
 /** A pending row whose agent holds a run (spawned, started or parked). */
 const LIVE = (p?: string): string => `${col(p, "live_run")} is not null`;
 /** A pending row with input the agent has not answered (a failed revision counts as answered). */

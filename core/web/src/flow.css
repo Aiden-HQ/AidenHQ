@@ -15,8 +15,6 @@
 .flow-track { position: relative; height: 14px; border-radius: 7px; background: var(--surface-2); }
 .flow-span { position: absolute; top: 5px; height: 4px; border-radius: 2px; background: var(--accent-soft); }
 .flow-tick { position: absolute; top: 2px; width: 3px; height: 10px; margin-left: -1px; border-radius: 1px; background: var(--accent); }
-.flow-why { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
-.flow-why .ui-input { flex: 1 1 18rem; max-width: 30rem; }
 @media (max-width: 560px) { .flow-meta { white-space: normal; } .flow-list li { flex-wrap: wrap; } .flow-list li > :first-child { flex: 1 1 100%; } }
 .flow-note { margin: 0; font-size: var(--text-base); color: var(--muted); }
 

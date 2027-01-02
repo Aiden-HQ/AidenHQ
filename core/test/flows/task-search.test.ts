@@ -453,6 +453,17 @@ test("a summary written for a changed task joins its document, is found by its w
   expect((await s.find("invoice")).rows.map((x) => x.id)).toEqual([t]);
 });
 
+test("a routine's feed task is found by its words and never summarised or embedded", async () => {
+  const m = summarizer({ on: true, fail: false });
+  const s = await setup({ summaries: m.summaries });
+  const t = await s.task("Invoice intake");
+  await w.q(`update core.tasks set created_by = '{"kind": "schedule", "standing": true}' where id = $1`, [t]);
+  await s.indexer.pass();
+  expect(m.asked).toEqual([]);
+  expect(s.fake.requests).toHaveLength(0);
+  expect((await s.find("invoice")).rows.map((x) => x.id)).toEqual([t]);
+});
+
 test("a row indexed before summaries existed is summarised once they are on, and a bad answer costs its charge and backs off", async () => {
   const state = { on: false, fail: false };
   const m = summarizer(state);

@@ -2,9 +2,7 @@ import { z } from "zod";
 import { maskOwnerText, TaskId, UserId, refuse, type Actor, type Refusal } from "../kinds/index.ts";
 import { dayIn, zoneOr } from "../schedule/index.ts";
 import { operatorAskOf } from "./chats.ts";
-import { authorityFor, close, emit, lockQuestions, type W } from "./tasks.ts";
-import { lockHead } from "../events/index.ts";
-import { lockBlockers } from "../store/index.ts";
+import { emit, type W } from "./tasks.ts";
 
 // What the Board keeps on a task and per user. Each entry validates under the task locks and returns a Refusal before
 // its first write, so a refusal leaves nothing behind.
@@ -37,7 +35,6 @@ const Row = z.object({
   plan_on: z.string().nullable(),
   labels: z.array(z.string()),
   priority: z.enum(PRIORITIES),
-  merged_into: TaskId.nullable(),
   status: z.string(),
 });
 // A real calendar day, YYYY-MM-DD: the format alone lets 2026-02-30 reach the date column.
@@ -50,7 +47,7 @@ async function ownerToday(w: W): Promise<string> {
 
 async function lockTasks(w: W, ids: string[]) {
   const { rows } = await w.tx.query(
-    `select id, number, assignee_user_id, bucket, bucket_rank, bucket_since::text, plan_on::text, labels, priority, merged_into, status
+    `select id, number, assignee_user_id, bucket, bucket_rank, bucket_since::text, plan_on::text, labels, priority, status
      from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update`,
     [w.ws, ids],
   );
@@ -94,7 +91,7 @@ export async function order(w: W, ids: TaskId[], by: Actor, move?: { task: TaskI
   if (move && !ids.includes(move.task)) return refuse("bad_order", "the moved task is in the list");
   const rows = await lockTasks(w, ids);
   if (rows.length !== ids.length) return refuse("not_found", "no such task");
-  if (rows.some((r) => r.assignee_user_id === null || r.merged_into !== null || (r.status !== "open" && r.status !== "waiting_owner"))) return refuse("bad_order", "only the owner's own open tasks can be ranked");
+  if (rows.some((r) => r.assignee_user_id === null || (r.status !== "open" && r.status !== "waiting_owner"))) return refuse("bad_order", "only the owner's own open tasks can be ranked");
   let undo: Planned | null = null;
   if (move) {
     const moved = await plan(w, move.task, move.plan, by);
@@ -139,50 +136,6 @@ export async function edit(w: W, task: TaskId, b: { title?: string; body?: strin
     [w.ws, task, b.title?.trim() ?? null, b.body ?? null, project !== undefined, project ?? null, b.executor !== undefined, b.executor && Object.keys(b.executor).length ? JSON.stringify(b.executor) : null],
   );
   await emit(w, "task.edited", { actor: by, task, body: { fields: Object.entries(b).flatMap(([k, v]) => (v === undefined ? [] : [k])) } });
-  return { ok: true };
-}
-
-export async function merge(w: W, from: TaskId, into: TaskId, by: Actor): Promise<{ ok: true } | Refusal> {
-  if (from === into) return refuse("self_merge", "a task cannot merge into itself");
-  const rows = await lockTasks(w, [from, into]);
-  const f = rows.find((r) => r.id === from);
-  const i = rows.find((r) => r.id === into);
-  if (!f || !i) return refuse("not_found", "no such task");
-  if (f.merged_into) return refuse("already_merged", "that task is already merged");
-  if (i.merged_into) return refuse("target_merged", "the target task is itself merged");
-  // Comments move first, so the two notes below stay where they are written.
-  await w.tx.query("update core.comments set task_id = $3 where workspace_id = $1 and task_id = $2", [w.ws, from, into]);
-  await w.tx.query("update core.attachments set task_id = $3 where workspace_id = $1 and task_id = $2", [w.ws, from, into]);
-  const authority = await authorityFor(w, by);
-  const note = (task: TaskId, body: string) =>
-    w.tx.query("insert into core.comments (workspace_id, task_id, author, authority, body, kind) values ($1, $2, $3, $4, $5, 'notice')", [w.ws, task, JSON.stringify(by), authority, body]);
-  await note(into, `Merged #${f.number} into this task: its comments and attachments are here.`);
-  await note(from, `Merged into #${i.number}: its comments and attachments moved there.`);
-  // The children a close expires (task rows first, as every task transition takes them), the graph lock block() takes, the head, then edges.
-  await lockQuestions(w, from);
-  await lockBlockers(w.tx, w.ws);
-  await lockHead(w.tx, w.ws);
-  // Merged before the close, so the dependents it releases hear where the work went.
-  await w.tx.query("update core.tasks set merged_into = $3 where workspace_id = $1 and id = $2", [w.ws, from, into]);
-  // The work goes on in `into`: what waited on `from` waits on `into` now, unless it already does, or `into` waits on it (a cycle).
-  // A closed `into`, and each skipped edge, releases through the close below with where the work went.
-  if (i.status !== "done" && i.status !== "cancelled") {
-    const reach = (
-      await w.tx.query(
-        `with recursive up(id) as (select blocker_id from core.task_blockers where workspace_id = $1 and task_id = $2
-           union select b.blocker_id from core.task_blockers b join up on b.workspace_id = $1 and b.task_id = up.id)
-         select id from up`,
-        [w.ws, into],
-      )
-    ).rows.map((r) => TaskId.parse(r.id));
-    await w.tx.query(
-      `update core.task_blockers b set blocker_id = $3 where b.workspace_id = $1 and b.blocker_id = $2 and b.task_id <> $3 and b.task_id <> all($4::uuid[])
-         and not exists (select 1 from core.task_blockers x where x.workspace_id = $1 and x.task_id = b.task_id and x.blocker_id = $3)`,
-      [w.ws, from, into, reach],
-    );
-  }
-  await close(w, from, "cancelled", by);
-  await emit(w, "task.merged", { actor: by, task: into, body: { from } });
   return { ok: true };
 }
 

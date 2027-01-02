@@ -13,7 +13,7 @@ import { needs } from "./needs.ts";
 async function waiting(tx: Tx, ws: WorkspaceId, user: UserId, now: Date): Promise<Home["waiting"]> {
   const { rows } = await tx.query(
     `select t.id, t.number, t.title, t.created_at, t.updated_at, count(*) over () as total from core.tasks t
-     where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and 'waiting-on' = any(t.labels) and t.merged_into is null and ${awake("'task:' || t.id")}
+     where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and 'waiting-on' = any(t.labels) and ${awake("'task:' || t.id")}
      order by t.updated_at asc, t.number limit ${HOME_ROWS}`,
     [ws, user, now],
   );
@@ -55,7 +55,7 @@ async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts,
 
 // Today's brief: the newest open task carrying the board's `daily-brief` label (marking it read closes it).
 async function brief(tx: Tx, ws: WorkspaceId): Promise<Home["brief"]> {
-  const { rows } = await tx.query(`select id, number from core.tasks where workspace_id = $1 and 'daily-brief' = any(labels) and ${OPEN_TASK()} and merged_into is null order by created_at desc limit 1`, [ws]);
+  const { rows } = await tx.query(`select id, number from core.tasks where workspace_id = $1 and 'daily-brief' = any(labels) and ${OPEN_TASK()} order by created_at desc limit 1`, [ws]);
   const r = z.object({ id: z.string(), number: Num }).safeParse(rows[0]);
   return r.success ? { task: r.data.id, identifier: identifier(r.data.number) } : undefined;
 }
