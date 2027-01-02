@@ -1201,6 +1201,9 @@ test("a failed task is one Needs you row in plain words, and its chat says why w
   const { rows } = Rows.parse((await x.call("GET", "/api/home/needs")).body);
   expect(rows).toEqual([expect.objectContaining({ kind: "failed", title: "Weekly digest failed twice", why: "something went wrong. Try again, or comment with what to change" })]);
   expect(rows[0]?.detail?.text).toContain("boom");
+  // A try that was retried by itself is not one of its failures.
+  await x.q("update core.attempts set outcome = outcome || '{\"retried\":true}' where id = (select id from core.attempts where task_id = $1 order by started_at limit 1)", [task]);
+  expect(Rows.parse((await x.call("GET", "/api/home/needs")).body).rows[0]?.title).toBe("Weekly digest failed");
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body).toMatchObject({ failure: { says: "something went wrong", fix: "retry", connection: null } });
 });
 

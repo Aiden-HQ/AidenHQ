@@ -50,7 +50,7 @@ test("a run that times out once is retried by itself: the owner sees nothing, no
   expect(await notices(w)).toEqual([]);
 });
 
-for (const code of ["tool_loop", "tools_failing", "no_reply", "no_computer", "harness_failed", "text_as_call", "no_call"] as const) {
+for (const code of ["tool_loop", "tools_failing", "no_reply", "harness_failed", "text_as_call", "no_call"] as const) {
   test(`a run that keeps ending ${code} is retried five times, at once and then after 1, 2, 4 and 8 minutes, and says so once`, async () => {
     const w = await start();
     const agent = await w.agent("a");
@@ -74,16 +74,18 @@ for (const code of ["tool_loop", "tools_failing", "no_reply", "no_computer", "ha
   });
 }
 
-test("a run that times out is retried once only: each may have taken hours", async () => {
-  const w = await start();
-  const agent = await w.agent("a");
-  w.bodies.set(agent, async () => timedOut);
-  const task = await w.task(agent);
-  await w.settled(task, 2);
-  await later(w);
-  expect(await w.attempts(task)).toHaveLength(2);
-  expect(await said(w, task)).toEqual(["**Timed out.**"]);
-});
+for (const code of ["timeout", "no_computer"] as const) {
+  test(`a run that ends ${code} is retried once only: each may have taken hours`, async () => {
+    const w = await start();
+    const agent = await w.agent("a");
+    w.bodies.set(agent, async () => ({ stopped: "**Stopped.**", unfinished: { why: "it stopped", code, cause: "failed" } }));
+    const task = await w.task(agent);
+    await w.settled(task, 2);
+    await later(w);
+    expect(await w.attempts(task)).toHaveLength(2);
+    expect(await said(w, task)).toEqual(["**Stopped.**"]);
+  });
+}
 
 for (const how of ["stopped", "handed to another agent", "closed"] as const) {
   test(`work waiting for its next retry that is ${how} is not retried`, async () => {

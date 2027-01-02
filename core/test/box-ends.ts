@@ -24,7 +24,7 @@ export async function ends(l: LoopWorld, b: { id: string; wait: string }, result
 export const lastTry = (l: LoopWorld, ...tasks: TaskId[]) =>
   l.q(
     `insert into core.effects (workspace_id, effect_key, work_item, kind)
-     select wi.workspace_id, 'retry:fault:' || wi.id || ':' || wi.to_rev || ':' || n, wi.id, 'retry' from core.work_items wi, unnest('{1,2,3,4,5,timeout}'::text[]) n
+     select wi.workspace_id, 'retry:fault:' || wi.id || ':' || wi.to_rev || ':' || n, wi.id, 'retry' from core.work_items wi, unnest('{1,2,3,4,5,slow}'::text[]) n
      where wi.task_id = any($1::uuid[]) on conflict do nothing`,
     [tasks],
   );
