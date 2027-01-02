@@ -178,6 +178,9 @@ export async function world(o: WorldOpts = {}) {
     ...(o.sandbox ? { sandbox: o.sandbox } : {}),
     ...(o.trueUp ? { trueUp: o.trueUp } : {}),
   });
+  // The kernel's first pass reconciles every source account (then hourly): over before the test adds accounts, so it never lists,
+  // locks or retires their scopes beside the test.
+  if (o.sources && !o.reopen) await core.pass();
   const tx = <T>(fn: (w: W) => Promise<T>) =>
     core.store.tx((t: Tx) => fn({ tx: t, ws, engine: core.engine, now, attests: o.attests ?? ((c) => c === "attesting"), ...(o.modelWorked ? { modelWorked: o.modelWorked } : {}) }));
   const q = async (sql: string, params: unknown[] = []) => (await core.store.pool.query(sql, params)).rows;

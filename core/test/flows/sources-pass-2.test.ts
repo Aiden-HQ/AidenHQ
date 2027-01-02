@@ -214,9 +214,6 @@ test("a fleet resync_source on an absent scope checks the settler's authority be
       review: async () => ({ decision: "approve" as const, reason: "checked" }),
     },
     async (s, v) => {
-      // The kernel's first-tick reconcile lists every live account once, at any point; let it run before this account
-      // exists so only the fleet resync's own listing is answered below.
-      await s.w.core.pass();
       await s.connect();
       await s.api.due();
       await s.idle("feed");
@@ -288,9 +285,7 @@ test("one account's backlog never holds up another's due scope", () =>
     v.calls.fetch = async (...args) => (await gate, fetch(...args));
     const at = (minutes: number) => new Date(s.now().getTime() + minutes * MIN);
     try {
-      // Locked in the order a reconcile locks them, which may still hold an account's scopes.
-      await s.w.q("with held as materialized (select workspace_id, source, account, scope from core.source_scopes order by account, scope for update) update core.source_scopes s set next_at = case when s.account = 'busy' then $1::timestamptz when s.account = 'second' then $2::timestamptz when s.scope = 'c0' then $3::timestamptz else $4::timestamptz end from held h where (s.workspace_id, s.source, s.account, s.scope) = (h.workspace_id, h.source, h.account, h.scope)", [at(-30), at(-20), at(0), at(24 * 60)]);
-      // A due pass skips a scope whose row is locked (the account's reconcile holds them for a moment): a later one starts it.
+      await s.w.q("update core.source_scopes set next_at = case when account = 'busy' then $1::timestamptz when account = 'second' then $2::timestamptz when scope = 'c0' then $3::timestamptz else $4::timestamptz end", [at(-30), at(-20), at(0), at(24 * 60)]);
       const running = async () => (await s.api.due(), (await s.w.q("select account, count(*)::int as n from core.source_scopes where live_run is not null group by 1 order by 1")).map((r) => `${r.account} ${r.n}`).join(", "));
       await until("each account's passes run", async () => (await running()) === "busy 8, quiet 1, second 8" || undefined);
       expect(await running()).toBe("busy 8, quiet 1, second 8");

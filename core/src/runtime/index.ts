@@ -1078,6 +1078,8 @@ export async function startCore(
     async pass() {
       await writers?.consumer.pass();
       await writers?.scheduler.pass();
+      // The scheduler only starts the sources' reconcile (a slow vendor never holds up its pass).
+      await sourcesReconcile.idle();
     },
     // No more starts (a drain): claims, source passes, the consumer and the scheduler. `close` still waits for what is running.
     pause() {
