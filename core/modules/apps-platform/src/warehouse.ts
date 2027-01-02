@@ -112,7 +112,7 @@ async function whatExists(ctx: HostApi, sql: string, why: string): Promise<strin
   }
   if (!/^column .+ does not exist/.test(why)) return undefined;
   const out: string[] = [];
-  for (const name of [...new Set(sql.toLowerCase().match(NAMED))].slice(0, 4)) {
+  for (const name of [...new Set(sql.replaceAll('"', "").toLowerCase().match(NAMED))].slice(0, 4)) {
     const [s = "", view = ""] = name.split(".");
     const cols = (await columnsOf(ctx, s)).get(view);
     if (cols) out.push(`${name} has ${[...cols].join(", ")}`);

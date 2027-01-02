@@ -388,11 +388,13 @@ const APPROVAL_WAITS = new Set<WaitCode>(["approval", "app_cannot_approve", "rea
  * owner's words, what blocks it and what to do; the wait's `why` is for the page and the status tools.
  */
 const TELL_OWNER: Partial<Record<WaitCode, string>> = {
-  approval: "can't merge until you approve it",
-  app_cannot_approve: "can't merge until you approve it: AidenHQ's GitHub App isn't able to",
-  reapprove: "can't merge until you approve it again: an earlier approval no longer covers its latest changes",
-  carry_person: "can't merge: a reviewer asked for changes. Approve it once you're satisfied they are made",
+  approval: "needs an approving review before it can merge",
+  app_cannot_approve: "needs an approving review before it can merge, and AidenHQ's GitHub App can't give one",
+  reapprove: "needs a fresh approving review before it can merge: an earlier approval no longer covers its latest changes",
+  carry_person: "can't merge yet: a reviewer asked for changes, so it needs a new approving review once they are made",
 };
+// The owner may be its author (a task's PR opened with their own token), whom GitHub never lets approve it.
+const HOW_TO_APPROVE = "Approve it on GitHub, or ask another reviewer if GitHub won't let you";
 
 /** A review request refusal that re-asking at the same head cannot change: no eligible reviewer, or an App that cannot send it. */
 const FINAL_REVIEW_REFUSAL = /nobody fits on |App is not installed on [^,]+, or has not accepted what this write needs|App is not set up, so nothing was filed/;
@@ -453,7 +455,7 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
   }
   if (untold && tellIn <= 0) {
     await q("update adoptions set owner_told = $3 where repo = $1 and number = $2", [repo, n, f.head]);
-    out.push({ position: e.position, kind: "notify", notice: { kind: "decision", text: `${e.repo}#${n} ${untold}. ${url(e.repo, n)}` } });
+    out.push({ position: e.position, kind: "notify", notice: { kind: "decision", text: `${e.repo}#${n} ${untold}. ${HOW_TO_APPROVE}: ${url(e.repo, n)}` } });
   }
   return [...out, ...(await note(q, e, n, r, late ?? decided, s.stop_label))];
 }
