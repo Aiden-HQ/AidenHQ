@@ -24,7 +24,8 @@ alter table core.source_scopes drop column polled_at, drop column repaired_from;
 delete from core.settings where key = 'instance_name';
 
 -- Flow's churn counts are the github module's. Its history is copied there before the kernel's table goes, except for a PR whose
--- added lines the module has counted itself (its rows are then the current ones). Without the module's table nothing shows churn.
+-- added lines the module has counted itself (its rows are then the current ones). An install whose github module was never on has
+-- nowhere to copy to, and keeps a table that holds rows.
 do $$
 begin
   if to_regclass('mod_github.churn_counts') is not null then
@@ -32,6 +33,8 @@ begin
       select key, kind, pr, by_pr, lines, days, merged_at from core.flow_churn f
       where not exists (select 1 from mod_github.churn_counts n where n.pr = f.pr and n.kind = 'added')
       on conflict (key) do nothing;
+    drop table core.flow_churn;
+  elsif not exists (select 1 from core.flow_churn) then
+    drop table core.flow_churn;
   end if;
 end $$;
-drop table core.flow_churn;
