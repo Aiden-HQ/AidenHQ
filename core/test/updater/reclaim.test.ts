@@ -9,13 +9,16 @@ import { h, manifest, source } from "./world.ts";
 type Exec = NonNullable<Parameters<typeof dockerHost>[0]["exec"]>;
 type Result = Awaited<ReturnType<Exec>>;
 type Level = "settle" | "reserve";
-type Image = { id: string; digest: string; labels?: Record<string, string>; created?: string; tagged?: string; tags?: string[]; rmErr?: string };
+type Image = { id: string; digest: string; labels?: Record<string, string>; created?: string; tagged?: string; tags?: string[]; rmErr?: string; classic?: boolean };
 const NOW = Date.parse("2026-12-09T08:00:00Z");
 const ago = (hours: number) => new Date(NOW - hours * 60 * 60_000).toISOString();
 
 function world(o: { fail?: string[]; images?: Image[]; keep?: string[]; data?: string } = {}) {
   const calls: string[][] = [];
   const fail = (what: string) => (o.fail ?? []).includes(what);
+  // What removing references by name did: the classic store's digest references go alone, leaving the tags.
+  const unpinned = new Set<string>();
+  const gone = new Set<string>();
   const run: Exec = async (argv): Promise<Result> => {
     calls.push(argv);
     const k = argv.slice(0, 2).join(" ");
@@ -25,16 +28,21 @@ function world(o: { fail?: string[]; images?: Image[]; keep?: string[]; data?: s
       if (fail("image")) return { code: 1, out: "", err: "image step failed" };
       if (argv.includes("ls")) return { code: 0, out: (o.images ?? []).flatMap((i) => (i.tags ?? ["<none>:<none>"]).map((t) => JSON.stringify({ ID: i.id, Digest: i.digest, Repository: t.split(":")[0], Tag: t.split(":")[1] }))).join("\n"), err: "" };
       if (argv.includes("inspect")) {
-        const img = o.images?.find((x) => x.id === argv.at(-1));
+        const img = o.images?.find((x) => x.id === argv.at(-1) && !gone.has(x.id));
         // A digest reference per repository the image is tagged in, as Docker's containerd store reports them.
-        if (img && argv.some((a) => a.includes(".RepoDigests"))) return { code: 0, out: JSON.stringify({ tags: img.tags ?? [], digests: [...new Set((img.tags ?? []).map((t) => `${t.split(":")[0]}@${img.digest}`))] }), err: "" };
+        if (img && argv.some((a) => a.includes(".RepoDigests"))) return { code: 0, out: JSON.stringify({ tags: img.tags ?? [], digests: unpinned.has(img.id) ? [] : [...new Set((img.tags ?? []).map((t) => `${t.split(":")[0]}@${img.digest}`))] }), err: "" };
         return img ? { code: 0, out: JSON.stringify({ labels: img.labels ?? null, created: img.created ?? ago(100), tagged: img.tagged ?? "0001-01-01T00:00:00Z" }), err: "" } : { code: 1, out: "", err: "no such image" };
       }
       if (argv.includes("rm")) {
         // Docker refuses an id with several references, used or not.
         if (o.images?.some((x) => x.id === argv.at(-1) && (x.tags?.length ?? 0) > 1 && !x.rmErr?.includes("being used"))) return { code: 1, out: "", err: "Error response from daemon: conflict: unable to delete (must be forced) - image is referenced in multiple repositories" };
         const bad = o.images?.find((x) => x.rmErr && (argv.includes(x.id) || (x.tags ?? []).some((t) => argv.includes(t) || argv.includes(`${t.split(":")[0]}@${x.digest}`))));
-        return bad ? { code: 1, out: "", err: bad.rmErr ?? "" } : { code: 0, out: "", err: "" };
+        if (bad) return { code: 1, out: "", err: bad.rmErr ?? "" };
+        for (const x of o.images ?? []) {
+          if (x.classic && argv.includes(`${x.tags?.[0]?.split(":")[0]}@${x.digest}`)) unpinned.add(x.id);
+          else if ((x.tags ?? []).some((t) => argv.includes(t) || argv.includes(`${t.split(":")[0]}@${x.digest}`))) gone.add(x.id);
+        }
+        return { code: 0, out: "", err: "" };
       }
     }
     return { code: 0, out: "", err: "" };
@@ -100,6 +108,7 @@ test("images go by id, one with several references by each; one a container uses
   const w = world({
     images: [
       { id: "img-tags", digest: "sha256:t", tags: ["app:a", "app:b", "other:c"] },
+      { id: "img-classic", digest: "sha256:c", tags: ["c:a", "d:b"], classic: true },
       { id: "img-free", digest: "sha256:f" },
       { id: "img-used", digest: "sha256:u", tags: ["u:a", "u:b"], rmErr: "Error response from daemon: conflict: unable to delete (must be forced) - image is being used by stopped container 0a1b" },
       { id: "img-stuck", digest: "sha256:s", tags: ["s:a", "s:b"], rmErr: "Error response from daemon: conflict: unable to delete (must be forced) - image is referenced in multiple repositories" },
@@ -107,7 +116,7 @@ test("images go by id, one with several references by each; one a container uses
     ],
   });
   const problems = await w.run();
-  expect(removed(w.order())).toEqual(["img-tags", "app@sha256:t other@sha256:t", "img-free", "img-used", "img-stuck", "s@sha256:s", "img-broken"]);
+  expect(removed(w.order())).toEqual(["img-tags", "app@sha256:t other@sha256:t", "img-classic", "c@sha256:c d@sha256:c", "c:a d:b", "img-free", "img-used", "img-stuck", "s@sha256:s", "img-broken"]);
   expect(problems.filter((p) => p.startsWith("removing image"))).toEqual([expect.stringContaining("img-stuck"), expect.stringContaining("storage driver failed")]);
 });
 

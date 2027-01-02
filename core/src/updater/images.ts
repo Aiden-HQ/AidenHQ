@@ -92,12 +92,19 @@ export async function pruneUnusedImages(run: Run, keep: ReadonlySet<string>, o: 
   const drop = async (id: string): Promise<Result> => {
     const byId = await run(["docker", "image", "rm", id], { timeoutMs: left() });
     if (byId.code === 0 || !SEVERAL.test(byId.err)) return byId;
-    const read = await run(["docker", "image", "inspect", "--format", '{"tags":{{json .RepoTags}},"digests":{{json .RepoDigests}}}', id], { timeoutMs: left() });
-    if (read.code !== 0) return read;
-    const refs = Refs.parse(JSON.parse(read.out.trim()));
-    const digests = refs.digests ?? [];
-    const pinned = new Set(digests.map(repoOf));
-    return run(["docker", "image", "rm", ...digests, ...(refs.tags ?? []).filter((t) => !pinned.has(repoOf(t)))], { timeoutMs: left() });
+    let last = byId;
+    // The containerd store takes a repository's tags with its digest reference; the classic one leaves them for a second round.
+    for (let round = 0; round < 2; round++) {
+      const read = await run(["docker", "image", "inspect", "--format", '{"tags":{{json .RepoTags}},"digests":{{json .RepoDigests}}}', id], { timeoutMs: left() });
+      // Gone after the first round: the references were all of it.
+      if (read.code !== 0) return round ? last : read;
+      const refs = Refs.parse(JSON.parse(read.out.trim()));
+      const digests = refs.digests ?? [];
+      const pinned = new Set(digests.map(repoOf));
+      last = await run(["docker", "image", "rm", ...digests, ...(refs.tags ?? []).filter((t) => !pinned.has(repoOf(t)))], { timeoutMs: left() });
+      if (last.code !== 0) break;
+    }
+    return last;
   };
   // A removal runs under the launcher's lock and only with no marker: either it goes before the launch publishes one (and the
   // pull fetches it again), or the launch's marker is here and the rest waits for the next sweep.
