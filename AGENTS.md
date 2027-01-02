@@ -27,7 +27,7 @@ bun run aidenhq:fast-check                           # typecheck what your diff 
 node scripts/ci-local.ts                             # before pushing: what CI would run for your diff (--list shows it)
 cd core && bun run db                                # once: Postgres 18 for the flow tests
 cd core && bun run test                              # every core flow test; CI runs the full set, so locally prefer ci-local
-cd core && bun run test:sandbox                      # slow tiers (also test:image, test:restart, bench): run the one you touch
+cd core && bun run test:sandbox                      # slow tiers (also test:browser, test:image, test:restart, bench): run the one you touch
 ```
 
 - After editing a file that `scripts/sync-shared.ts` lists, run `node scripts/sync-shared.ts` (a test fails on drift).

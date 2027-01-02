@@ -3,7 +3,7 @@
 # and checks the arm64 build an amd64 runner cannot execute: the Dockerfile's arm64 Go checksum and a GOARCH=arm64
 # cross-build with its Go version, source and flags. A manifest-gutting dependency update fails here and so fails
 # ci-required, instead of merging and breaking the release cut's caddy image; the amd64 build is the Dockerfile itself, so
-# it cannot drift from what ships.
+# it cannot drift from what ships. The two builds run side by side, each into its own log, printed when both have ended.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -64,6 +64,7 @@ echo "${caddy_sum}  $work/caddy.tar.gz" | sha256sum -c -
 tar -xzf "$work/go-amd64.tar.gz" -C "$work"
 tar -xzf "$work/caddy.tar.gz" -C "$work"
 
+arm64() {
 echo "Cross-building arm64"
 src="$work/caddy-${caddy_version#v}"
 cp "$root/core/caddy/go.mod" "$root/core/caddy/go.sum" "$src/"
@@ -74,7 +75,9 @@ arm_go=$(head -n 1 <<< "$arm_info" | sed 's/^.*: //')
 [ "$arm_go" = "$goversion" ] || { echo "caddy (arm64) was built with ${arm_go:-no Go version}, expected ${goversion}" >&2; exit 1; }
 echo "caddy build: go ${arm_go} (arm64)"
 check_deps "$(tail -n +2 <<< "$arm_info" | sed 's/^\t//')"
+}
 
+amd64() {
 echo "Building core/caddy/Dockerfile for amd64"
 docker build -f "$dockerfile" -t "$image" "$root/core/caddy"
 built=$(docker run --rm --entrypoint caddy "$image" version)
@@ -85,3 +88,15 @@ actual_go=$(awk -F '\t' '$1 == "go" { print $2; exit }' <<< "$info")
 [ "$actual_go" = "$goversion" ] || { echo "caddy (amd64) was built with ${actual_go:-no Go version}, expected ${goversion}" >&2; exit 1; }
 echo "caddy build: go ${actual_go} (amd64)"
 check_deps "$info"
+}
+
+# Not `arm64 || ...`: bash drops `set -e` inside a function called that way.
+arm64 > "$work/arm64.log" 2>&1 &
+arm=$!
+amd64 > "$work/amd64.log" 2>&1 &
+amd=$!
+status=0
+wait "$arm" || { status=1; echo "::error::the arm64 cross-build failed"; }
+wait "$amd" || { status=1; echo "::error::the amd64 build failed"; }
+cat "$work/arm64.log" "$work/amd64.log"
+exit "$status"

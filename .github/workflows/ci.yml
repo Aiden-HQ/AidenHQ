@@ -305,15 +305,16 @@ jobs:
           path: ~/core-timings
           key: ${{ steps.merge.outputs.key }}
 
-  # The release tiers (.github/workflows/tiers.yml: the sandbox on real Docker and the release image), as `images` decided. The
-  # release cut in aidenhq-distro calls the same workflow on the sha it releases, with both.
+  # The release tiers (.github/workflows/tiers.yml: the sandbox on real Docker, the browser services' image and the release image),
+  # as `images` decided. The release cut in aidenhq-distro calls the same workflow, at the commit it pins, on the sha it releases.
   tiers:
     needs: images
-    if: needs.images.outputs.sandbox == 'yes' || needs.images.outputs.image == 'yes'
+    if: needs.images.outputs.sandbox == 'yes' || needs.images.outputs.browser == 'yes' || needs.images.outputs.image == 'yes'
     uses: ./.github/workflows/tiers.yml
     with:
       sha: ${{ github.sha }}
       sandbox: ${{ needs.images.outputs.sandbox == 'yes' }}
+      browser: ${{ needs.images.outputs.browser == 'yes' }}
       image: ${{ needs.images.outputs.image == 'yes' }}
 
   # The wake bench in the nightly, on real Postgres, as `images` decided (the restart tests run in core-pg's legs: `plan`). Runs PR
@@ -353,7 +354,7 @@ jobs:
   # The images this change could alter, for image-scan: each Dockerfile it changes, or whose directory gets a changed dependency
   # manifest or lockfile. Every one is listed, whatever its FROM: a FROM that can't be resolved fails the scan, never skips it.
   # It also decides which tier jobs start (areas.json `tiers`, select.ts tier), so a tier with nothing to do takes no runner: the
-  # sandbox, the release image, the caddy source build and the chart for a change under their paths; the wake bench in the
+  # sandbox, the browser services, the release image, the caddy source build and the chart for a change under their paths; the wake bench in the
   # nightly only.
   images:
     runs-on: ubuntu-latest
@@ -363,6 +364,7 @@ jobs:
     outputs:
       dockerfiles: ${{ steps.find.outputs.dockerfiles }}
       sandbox: ${{ steps.tiers.outputs.sandbox }}
+      browser: ${{ steps.tiers.outputs.browser }}
       image: ${{ steps.tiers.outputs.image }}
       helm: ${{ steps.tiers.outputs.helm }}
       caddy: ${{ steps.tiers.outputs.caddy }}
@@ -397,10 +399,10 @@ jobs:
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
           tier() { local r; r=$(node .github/ci/select.ts tier "$1") && case "$r" in yes|no) echo "$r" ;; *) return 1 ;; esac; }
-          sandbox=$(tier sandbox); image=$(tier image); helm=$(tier helm); caddy=$(tier caddy)
+          sandbox=$(tier sandbox); browser=$(tier browser); image=$(tier image); helm=$(tier helm); caddy=$(tier caddy)
           core=$(jq -cn --arg b "${NIGHTLY:+yes}" '[if $b == "yes" then "bench" else empty end]')
-          echo "Tiers: sandbox=$sandbox image=$image helm=$helm caddy=$caddy core=$core"
-          { echo "sandbox=$sandbox"; echo "image=$image"; echo "helm=$helm"; echo "caddy=$caddy"; echo "core-tiers=$core"; } >> "$GITHUB_OUTPUT"
+          echo "Tiers: sandbox=$sandbox browser=$browser image=$image helm=$helm caddy=$caddy core=$core"
+          { echo "sandbox=$sandbox"; echo "browser=$browser"; echo "image=$image"; echo "helm=$helm"; echo "caddy=$caddy"; echo "core-tiers=$core"; } >> "$GITHUB_OUTPUT"
 
   # The 7-day rule (lockfile entries, images, actions, apt packages and global installs this change adds or alters must be
   # 7+ days old, unless an owner-approved security exception in .github/supply-chain-exceptions.yaml (read from the head)
@@ -565,7 +567,8 @@ jobs:
   # let image changes merge unscanned for 9 hours).
   image-scan:
     needs: images
-    if: needs.images.outputs.dockerfiles != ''
+    # Not on a push to main: the PR (or merge train) scanned that change, and the nightly scans every image.
+    if: needs.images.outputs.dockerfiles != '' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -580,7 +583,7 @@ jobs:
         with:
           node-version: 24.x
       # Where the scanner and its exceptions are read from, resolved once and inline: on a pull request the merge commit's first
-      # parent (main now; the payload's base.sha goes stale as main moves), on a merge train main, on a push to main nothing (its own tree).
+      # parent (main now; the payload's base.sha goes stale as main moves), on a merge train main, in a run on main nothing (its own tree).
       - name: Source commit
         id: src
         run: |
@@ -598,7 +601,7 @@ jobs:
           echo "${GRYPE_SHA256}  $RUNNER_TEMP/grype.tgz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/grype.tgz" -C "$RUNNER_TEMP" grype
           sudo install -m 0755 "$RUNNER_TEMP/grype" /usr/local/bin/grype
-      # grype's vulnerability database (~70 s to download and import on a cold scan), saved by main's and the nightly's scans under
+      # grype's vulnerability database (~70 s to download and import on a cold scan), saved by the nightly's scan under
       # the UTC day; a scan restores the newest, and grype still fetches a newer one when it was published since.
       - id: day
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
@@ -614,7 +617,7 @@ jobs:
         run: |
           # On a pull request the scanner and its exceptions come from the base commit, on a merge train from main (its tree holds
           # the PRs' own edits), so no PR can run its own code here or loosen its own scan; a base without the scanner fails
-          # closed. A push to main runs main's own.
+          # closed. A run on main (nightly or by hand) runs main's own.
           if [ -n "$src" ]; then
             git show "$src:core/modules/ci/template/.github/supply-chain/image-scan.ts" > "$RUNNER_TEMP/image-scan.ts" \
               || { echo "::error::the base commit has no core/modules/ci/template/.github/supply-chain/image-scan.ts: the PR that adds the scanner can't run it"; exit 1; }
