@@ -1,0 +1,4 @@
+# This file, which reads the event log once.
+6b823cd02c535cd526e9370f08f5f96f924ea7b7a301b9f0a1d5a80a585a1ef0
+# The same dates read from the log once per attachment (dev builds before core-2027.1.2).
+47df00fba36c74dcbe68b1dde75746be563d3d03b920d10a79f6376cb0898bb7
