@@ -439,7 +439,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
 // One thing an item says the owner is waiting on: an ask the owner made of `party`, or a promise `party` made to them.
 // `party` and `text` may be left out: code takes the item's other person and the title.
 type Waiting = { party?: string; title: string; text?: string; same?: string };
-type Decision = { item: string; key: string; outcome: Outcome; agent?: string; task?: string; text?: string; changed?: true; title?: string; body?: string; kind?: Kind; waiting?: Waiting[] };
+type Decision = { item: string; key: string; outcome: Outcome; agent?: string; task?: string; text?: string; changed?: true; handled?: true; title?: string; body?: string; kind?: Kind; waiting?: Waiting[] };
 const WAITING_MAX = 5;
 const TITLE_MAX = 200;
 const BODY_MAX = 20_000;
@@ -474,7 +474,7 @@ function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
   if (!ds.length) fail("decisions is required: an array of { item, outcome } with at least one entry");
   if (ds.length > BATCH_ITEMS) fail(`decisions holds at most ${BATCH_ITEMS} entries; got ${ds.length}`);
   return ds.map((d): Decision | Bad => {
-    if (!isMap(d) || typeof d.item !== "string") return fail("each decision is { item, outcome: nothing|owner|agent|alert|note|waiting|closed, agent?, title?, body?, kind?, task?, text?, changed?, waiting? }");
+    if (!isMap(d) || typeof d.item !== "string") return fail("each decision is { item, outcome: nothing|owner|agent|alert|note|waiting|closed, agent?, title?, body?, kind?, task?, text?, changed?, handled?, waiting? }");
     const bad = (why: string): Bad => ({ item: String(d.item), why });
     const outcome = OUTCOMES.find((o) => d.outcome === o);
     if (!outcome) return bad(`outcome is one of ${OUTCOMES.join(", ")}`);
@@ -503,14 +503,14 @@ function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
     const text = outcome === "alert" ? words.slice(0, ALERT_TEXT_MAX) : outcome === "note" ? words.slice(0, BODY_MAX) : "";
     const waiting = outcome === "waiting" ? waitingOf(d.waiting) : [];
     if (typeof waiting === "string") return bad(waiting);
-    return { item: d.item, key: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(text ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}), ...(title ? { title } : {}), ...(body ? { body } : {}), ...(kind ? { kind } : {}), ...(waiting.length ? { waiting } : {}) };
+    return { item: d.item, key: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(text ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}), ...(outcome === "alert" && d.handled === true ? { handled: true as const } : {}), ...(title ? { title } : {}), ...(body ? { body } : {}), ...(kind ? { kind } : {}), ...(waiting.length ? { waiting } : {}) };
   });
 }
 
 type DecisionPlan = {
   d: Decision;
   ops?: Op[];
-  alert?: { item: string; text: string; changed: boolean };
+  alert?: { item: string; text: string; changed: boolean; handled: boolean };
   problem?: string;
 };
 
@@ -611,10 +611,10 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         ops.push(w.same ? { op: "attach", key, onto: w.same, position, title: w.title, evidence } : { op: "create", key, position, owner: true, title: w.title, body: w.text, labels: ["waiting-on"], markers: filingMarkers(ev, [cv], c), evidence });
       }
     }
-    plans.push({ d, ops, ...(d.outcome === "alert" && d.text ? { alert: { item: d.key, text: d.text, changed: d.changed === true } } : {}) });
+    plans.push({ d, ops, ...(d.outcome === "alert" && d.text ? { alert: { item: d.key, text: d.text, changed: d.changed === true, handled: d.handled === true } } : {}) });
   }
   let owed = false;
-  const alerts: { item: string; ref: string; conv: string; ev: Ev; text: string; changed: boolean; decidedAt: unknown; prior: Record<string, unknown> }[] = [];
+  const alerts: { item: string; ref: string; conv: string; ev: Ev; text: string; changed: boolean; handled: boolean; decidedAt: unknown; prior: Record<string, unknown> }[] = [];
   await ctx.db.tx(async ({ query: q }) => {
     for (const p of plans) {
       if (p.problem === "unknown") {
@@ -642,7 +642,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       }
       const cv = String(row.conv);
       // An ask the owner already answered in the thread files nothing: only the owner's own word settles it.
-      const stale = (p.d.outcome === "owner" || p.d.outcome === "alert") && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
+      const stale = (p.d.outcome === "owner" || (p.d.outcome === "alert" && !p.d.handled)) && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
       const kept: Outcome = stale ? "nothing" : p.d.outcome;
       const kind: Kind | undefined = kept === "owner" ? (fromOwner(ev) ? "todo" : "needs-response") : p.d.kind;
       const refusal = (kind === "needs-response" && kept === "owner") || (kept === "waiting" && p.ops?.some((o) => o.op === "create")) ? unaddressed(ev) : undefined;
@@ -667,7 +667,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
            on conflict (item) do update set conv = excluded.conv, text = excluded.text, changed = excluded.changed, claim = excluded.claim, claim_until = excluded.claim_until, at = now()`,
           [p.alert.item, conv, p.alert.text, p.alert.changed, ctx.call.id],
         );
-        alerts.push({ item: p.alert.item, ref: p.d.item, conv, ev, text: p.alert.text, changed: p.alert.changed, decidedAt: updated.rows[0]?.decided_at, prior: row });
+        alerts.push({ item: p.alert.item, ref: p.d.item, conv, ev, text: p.alert.text, changed: p.alert.changed, handled: p.alert.handled, decidedAt: updated.rows[0]?.decided_at, prior: row });
       }
     }
   });
