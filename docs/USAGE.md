@@ -62,8 +62,8 @@ back its answer, and he lists the facts he would keep and saves the ones you con
   Connections, and what AidenHQ itself runs on is under Settings › System parts.
 - **"Install X"** means turn on module X: its settings are saved on the board, and a module that needs a sign-in waits for
   its Connect. Turning one off pauses the module's agents and repeating tasks; nothing is deleted.
-- **Upgrading the product** is the updater's job: it checks for a release hourly and installs it at night, or at once from
-  Update now in the board's Settings ([core releases](design/core-releases.md)).
+- **Upgrading the product** is the updater's job: it checks for a release hourly and installs it at night (on a computer that sleeps
+  at night, the next time nothing runs), or at once from Update now in the board's Settings ([core releases](design/core-releases.md)).
 - **New agents:** ask Aiden for one in a sentence. One that reads and reports is made at once, as a local module of your instance
   repo. For one that changes things, or needs code or an app, the Agent Architect designs it with you and hands the change to the code agent. A new agent starts with its designed grants once its change has passed that review and approval.
 - **Product code or a module's handbook** is not instance config: a fix there is a product issue (Aiden or the Maintainer

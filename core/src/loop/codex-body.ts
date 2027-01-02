@@ -464,10 +464,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     if ("kind" in launched && !o.once && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);
     if ("kind" in launched) return launched;
     const id = launched.id;
-    const deadline = new Date(launched.deadline).getTime();
-    const first = await a.waitOn(id, { kind: "sandbox", expiresAt: new Date(deadline + d.runs.lateMs), schema: Exited });
+    const first = await a.waitOn(id, { kind: "sandbox", expiresAt: () => d.runs.deadlineOf(a, id, d.runs.lateMs), schema: Exited });
     if (first === "expired" && Late.parse(await a.step(`${name}:deadline`, () => d.runs.late(a, id)))) {
-      await a.waitOn(`${id}:late`, { kind: "sandbox", expiresAt: new Date(deadline + d.runs.lateMs + d.runs.stopWaitMs), schema: Exited });
+      await a.waitOn(`${id}:late`, { kind: "sandbox", expiresAt: () => d.runs.deadlineOf(a, id, d.runs.lateMs + d.runs.stopWaitMs), schema: Exited });
     }
     return End.parse(await a.step(`${name}:collect`, () => d.runs.collect(a, id)));
   }

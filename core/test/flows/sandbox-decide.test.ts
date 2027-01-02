@@ -13,6 +13,7 @@ const stub = {
   views: new Map<string, View>(),
   results: new Map<string, unknown>(),
   puts: [] as { id: string; gen: number }[],
+  deadlines: new Map<string, string | undefined>(),
   stops: [] as string[],
   // Whether a launch is taken: false, the launcher answers busy and the box stays launching. `held` boxes are always refused.
   accept: true,
@@ -66,8 +67,9 @@ async function world() {
         return Response.json({ ok: true });
       }
       if (req.method === "PUT") {
-        const { gen } = z.object({ gen: z.number() }).parse(await req.json());
+        const { gen, spec } = z.object({ gen: z.number(), spec: z.looseObject({ sessionJson: z.looseObject({ deadlineAt: z.string() }).optional() }) }).parse(await req.json());
         stub.puts.push({ id, gen });
+        stub.deadlines.set(id, spec.sessionJson?.deadlineAt);
         if (!stub.accept || stub.held.has(id)) return new Response("{}", { status: 503 });
         const v: View = { gen, state: "running" };
         stub.views.set(id, v);
@@ -300,6 +302,54 @@ test("an explicit missing view on launch asks for a launch, never a relaunch", a
   await running(b);
   expect(b.putsOf().at(-1)).toEqual({ id: b.id, gen: 1 });
   expect(await b.row()).toMatchObject({ relaunches: 0 });
+});
+
+// The host slept for eight hours: until an hour ago, as the kernel's heartbeat recorded it, or (`recorded: false`) until now, which its next beat will.
+const slept = (l: LoopWorld, recorded = true) =>
+  l.q(
+    `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at)
+     values ($1, now() - make_interval(hours => $2), now() - interval '1 day', $3, $4::jsonb, now() - interval '1 day')
+     on conflict (workspace_id) do update set at = excluded.at, uptime_ms = excluded.uptime_ms, events = excluded.events`,
+    [l.ws, recorded ? 0 : 8, Math.round(process.uptime() * 1000), JSON.stringify(recorded ? [{ at: new Date(Date.now() - 3_600_000).toISOString(), kind: "suspend", ms: 8 * 3_600_000 }] : [])],
+  );
+const awake = (l: LoopWorld) => l.q("delete from core.kernel_heartbeat where workspace_id = $1", [l.ws]);
+
+for (const recorded of [true, false]) {
+  test(`a run keeps its full awake time across a host sleep ${recorded ? "the heartbeat recorded" : "no heartbeat recorded yet"}`, async () => {
+    const b = await startBox();
+    await running(b);
+    await slept(b.l, recorded);
+    try {
+      // Launched nine and a half hours ago with two hours to run: the host was awake for an hour and a half of it.
+      await b.l.q("update core.sandboxes set created_at = now() - interval '9 hours 30 minutes', deadline_at = now() - interval '7 hours 30 minutes', spec = spec || jsonb_build_object('deadlineAt', $2::text) where id = $1", [b.id, new Date(Date.now() - 7.5 * 3_600_000).toISOString()]);
+      // The attempt's wait on the box comes due, as it does the moment the host wakes.
+      const waiting = async () => (await b.l.q("select r.run_id, r.state, r.available_at > now() + interval '20 minutes' as later from absurd.r_runs r join core.attempts a on a.id = r.task_id::text where a.task_id = $1", [b.task]))[0];
+      await b.l.q("update absurd.r_runs set available_at = now() where run_id = $1", [(await waiting())?.run_id]);
+      await driven(b, "the attempt waits on", async () => ((await waiting())?.later ? true : undefined));
+      expect(await b.row()).toMatchObject({ state: "running", stop_reason: null });
+      // A replacement gets what is left of the run, not a deadline already past.
+      stub.views.delete(b.id);
+      await running(b, 2);
+      const left = Date.parse(stub.deadlines.get(b.id) ?? "") - Date.now();
+      expect(left / 60_000).toBeGreaterThan(25);
+      expect(left / 60_000).toBeLessThan(31);
+    } finally {
+      await awake(b.l);
+    }
+    // The same run on a host that never slept is long past its time.
+    await driven(b, "the box stops", async () => ((await b.row())?.stop_reason === "deadline" ? true : undefined));
+  });
+}
+
+test("a host sleep does not count as waiting for a computer", async () => {
+  const b = await launching();
+  await slept(b.l);
+  await b.l.q("update core.sandboxes set queued_at = now() - interval '9 hours 30 minutes' where id = $1", [b.id]);
+  await b.l.core.sandbox?.pass();
+  await b.l.core.sandbox?.pass();
+  expect(await b.row()).toMatchObject({ state: "launching" });
+  await awake(b.l);
+  expect(await exited(b)).toEqual({ exit: "lost", why: "no_computer" });
 });
 
 // Whether a box should keep running follows its work item: why the row says it stopped, or null while it runs.

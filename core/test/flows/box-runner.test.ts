@@ -657,6 +657,19 @@ test("a turn starts only once the kernel serves the run's tools: it waits throug
   }
 }, 30_000);
 
+test("a host sleep takes nothing from a run's time", async () => {
+  busy = 1;
+  const real = Date.now;
+  const deadline = new Date(real() + 30_000);
+  // The wall clock jumps on the wake; the monotonic one stood still.
+  Date.now = () => real() + 8 * 3_600_000;
+  try {
+    await mcpReady(KERNEL, "tok", { deadline, abort: new AbortController().signal, progress() {} });
+  } finally {
+    Date.now = real;
+  }
+}, 30_000);
+
 test("mcpReady outwaits the launcher's hold and surfaces its unreachable-kernel answer instead of retrying", async () => {
   const gone = Bun.serve({ port: 0, fetch: () => new Response("") });
   const gonePort = gone.port;

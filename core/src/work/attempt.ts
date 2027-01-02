@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { pacedUntil } from "@aidenhq/core-sdk/adapter";
-import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
+import { effectKey, handler, isEngineControl, waitName, type Expiry, type Handler, type StepCtx } from "../engine/index.ts";
 import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, isBound, type Refusal, type RequestPolicy, TaskId, type WorkspaceId, ownerSaid, OWNER_AUTHOR_SQL, OPEN_TASK, refuse } from "../kinds/index.ts";
 import { admit, boundStart, boxHolds, evidenced, holds, holdsUnderTaskLock, lowest, policyFor, PolicyRefused, releaseResult, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import { lockNumbering, type Store, type Tx } from "../store/index.ts";
@@ -78,8 +78,8 @@ export type AttemptCtx = {
   sleepUntil(name: string, at: Date, pause?: { kind: "model"; state: "quota" | "auth"; message: string }): Promise<void>;
   // The work item's wait-name prefix: a wait `<origKey>:<kind>:<key>` is found by every retry and successor of the item.
   origKey: string;
-  // Suspends on `<origKey>:sandbox:<key>` until `resumeWait` stores its result (the sandbox's exit) or `expiresAt`.
-  waitOn<T>(key: string, o: { kind: "sandbox"; expiresAt: Date; schema: z.ZodType<T> }): Promise<T | "expired">;
+  // Suspends on `<origKey>:sandbox:<key>` until `resumeWait` stores its result (the sandbox's exit) or `expiresAt`, read again when it passes.
+  waitOn<T>(key: string, o: { kind: "sandbox"; expiresAt: Expiry; schema: z.ZodType<T> }): Promise<T | "expired">;
   // A summoned task's answer, posted into the conversation it was summoned in through its source's signed reply tool (a
   // write of this attempt: the tool's review and the agent's signature apply). Undefined when the task answers nowhere else.
   // `answered`: the words went into an owner chat's own conversation (or may have, or a self-task holds them for the owner's word).
@@ -835,7 +835,8 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     origKey: ctx.origKey,
     async waitOn(name, o) {
       const wait = waitName(ctx.origKey, o.kind, name);
-      await local(`wait:${o.kind}:${name}`, (w) => setWaiting(w, ref, { kind: o.kind, name: wait, expires_at: o.expiresAt }));
+      const expires = typeof o.expiresAt === "function" ? await o.expiresAt() : o.expiresAt;
+      await local(`wait:${o.kind}:${name}`, (w) => setWaiting(w, ref, { kind: o.kind, name: wait, expires_at: expires }));
       if ((await tx((w) => storedAt(w, wait))) === undefined) await ctx.waitFor(name, { kind: o.kind, expiresAt: o.expiresAt, schema: z.unknown() });
       const got = await local(`wait:${o.kind}:${name}:resumed`, async (w) => {
         const { payload } = await resolveWait(w, wait);

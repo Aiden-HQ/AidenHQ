@@ -24,7 +24,7 @@ export function launcherJobs(launcher: LauncherClient, o: { pollMs?: number } = 
   return {
     async run({ resultMax, ...spec }) {
       const id = `job-${randomBytes(8).toString("hex")}`;
-      const staging = Date.now() + STAGE_MS;
+      const staging = performance.now() + STAGE_MS;
       let deadline = 0;
       try {
         // Busy is the launcher staging or pulling for now, and so is a request that outlasted the client's own limit while the
@@ -36,10 +36,10 @@ export function launcherJobs(launcher: LauncherClient, o: { pollMs?: number } = 
           });
           if ("refused" in r) throw new Error(`the launcher refused the job: ${r.refused}`);
           if (!("busy" in r)) break;
-          if (Date.now() > staging) throw new Error("the launcher stayed busy: try again in a minute");
+          if (performance.now() > staging) throw new Error("the launcher stayed busy: try again in a minute");
           await Bun.sleep(poll);
         }
-        deadline = Date.now() + spec.timeoutMs + SLACK_MS;
+        deadline = performance.now() + spec.timeoutMs + SLACK_MS;
         for (;;) {
           const r = await launcher.result(id);
           const done = JobResult.safeParse(r?.result);
@@ -47,7 +47,7 @@ export function launcherJobs(launcher: LauncherClient, o: { pollMs?: number } = 
             const file = await launcher.file(id, "result.json", resultMax);
             return { ...done.data, output: file ? new TextDecoder().decode(file) : null };
           }
-          if (Date.now() > deadline) throw new Error(`the job didn't finish within ${Math.round(spec.timeoutMs / 1000)} s`);
+          if (performance.now() > deadline) throw new Error(`the job didn't finish within ${Math.round(spec.timeoutMs / 1000)} s`);
           await Bun.sleep(poll);
         }
       } finally {

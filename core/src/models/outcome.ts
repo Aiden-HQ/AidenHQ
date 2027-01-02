@@ -27,6 +27,11 @@ export function retryAfterMs(v: string | null | undefined, now = Date.now()): nu
   return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
 }
 
+// A connection that breaks once made is ECONNRESET to Bun's fetch, whatever the network said, so these are only ever one never made.
+const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "FailedToOpenSocket"]);
+/** Whether a failed fetch never connected, which proves nothing reached the vendor. */
+export const unconnected = (e: unknown): boolean => e instanceof Error && "code" in e && typeof e.code === "string" && UNCONNECTED.has(e.code);
+
 /** A status the vendor answers a call it refused, and never ran, with: a 4xx other than a timeout. The one such rule. */
 export const refusalStatus = (status: number): boolean => Number.isInteger(status) && status >= 400 && status <= 499 && status !== 408;
 

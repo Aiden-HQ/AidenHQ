@@ -9,6 +9,7 @@ import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { type AgentSessionSpec, type ProgressFact, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
 import { forgetSession, installSkills, loadSession, mcpReady, PRE_SAMPLING_COMPACT, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
+import { awakeNow } from "./clock.ts";
 import { BundleUnavailable, syncRepo } from "./clone.ts";
 export { mcpReady };
 
@@ -145,20 +146,20 @@ function connects(url: string, ms: number): Promise<boolean> {
  * at once, never at its deadline.
  */
 export async function listenerReachable(url: string, o: { deadline: Date; abort: AbortSignal; windowMs?: number }): Promise<void> {
-  const window = Date.now() + (o.windowMs ?? UNREACHABLE_MS);
+  const window = awakeNow() + (o.windowMs ?? UNREACHABLE_MS);
   const deadline = o.deadline.getTime();
   // A stop or the run's own deadline ends the wait as what it is; only the window running out is the listener's.
   const ended = () => {
     if (o.abort.aborted) throw new Error("the run was stopped before it reached the server");
-    if (Date.now() >= deadline) throw new Error("the run's deadline passed before it reached the server");
+    if (awakeNow() >= deadline) throw new Error("the run's deadline passed before it reached the server");
   };
   for (;;) {
     ended();
-    const ok = await connects(url, Math.max(1, Math.min(5_000, window - Date.now(), deadline - Date.now())));
+    const ok = await connects(url, Math.max(1, Math.min(5_000, window - awakeNow(), deadline - awakeNow())));
     ended();
     if (ok) return;
-    if (Date.now() >= window) throw new ListenerUnreachable(`this run's computer could not connect to AidenHQ's listener at ${url}`);
-    await new Promise((ok) => setTimeout(ok, Math.max(0, Math.min(1000, window - Date.now(), deadline - Date.now()))));
+    if (awakeNow() >= window) throw new ListenerUnreachable(`this run's computer could not connect to AidenHQ's listener at ${url}`);
+    await new Promise((ok) => setTimeout(ok, Math.max(0, Math.min(1000, window - awakeNow(), deadline - awakeNow()))));
   }
 }
 

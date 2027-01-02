@@ -11,7 +11,7 @@ import { claudeErrorKind } from "../models/index.ts";
 import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { serialPass } from "../proc/index.ts";
-import { HEARTBEAT_KEEP_MS, SUSPEND_GRACE_MS, kernelHeartbeat, resumeWait } from "../work/index.ts";
+import { HEARTBEAT_KEEP_MS, SUSPEND_GRACE_MS, kernelHeartbeat, resumeWait, sleptMs } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { CheckSpec, KEPT_MAX } from "./check.ts";
 import type { Pause } from "./gateway.ts";
@@ -86,6 +86,7 @@ const Row = z.object({
   relaunches: z.number(),
   stop_reason: z.enum(["deadline", "stopped", "superseded", "reassigned", "disabled", "closed", "progress", "fault"]).nullable(),
   queued_at: z.date(),
+  created_at: z.date(),
   deadline_at: z.date().nullable(),
   spec: z.unknown(),
   envelope: z.string().nullable(),
@@ -147,7 +148,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   // The live rows with their work item's state; `skip` leaves out rows a pass already has, `only` keeps one state.
   async function liveRows(skip: string[] = [], only?: Row["state"]): Promise<Row[]> {
     const { rows } = await store.pool.query(
-      `select s.workspace_id, s.id, s.kind, s.state, s.gen, s.relaunches, s.stop_reason, s.queued_at, s.deadline_at, s.spec, s.envelope::text as envelope,
+      `select s.workspace_id, s.id, s.kind, s.state, s.gen, s.relaunches, s.stop_reason, s.queued_at, s.created_at, s.deadline_at, s.spec, s.envelope::text as envelope,
               s.wait, s.task_id, s.volume, s.provider,
               case when ${CLOSED_TASK("t")} then 'done' else wi.state end as item,
               t.assignee_agent_id = wi.agent_id as assigned, g.enabled, (p.live_run is not null) as live,
@@ -248,7 +249,10 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       s = out.state;
       effects.push(...out.effects);
     };
-    const want = desiredRun({ kind: r.kind, stopReason: r.stop_reason, deadlineAt: r.deadline_at }, owner, now);
+    // A deadline and the wait for a computer count the time the host was awake, asked for only once the wall clock is past them.
+    const asleep = (since: Date) => sleptMs(store.pool, r.workspace_id, since, now);
+    const slept = r.deadline_at && r.deadline_at <= now ? await asleep(r.created_at) : 0;
+    const want = desiredRun({ kind: r.kind, stopReason: r.stop_reason, deadlineAt: r.deadline_at }, owner, new Date(now.getTime() - slept));
     apply({ kind: "desired", run: want.run, why: want.why });
     // A bound session still running when this kernel took over may have been started by the release before it, which gave it the
     // shared package cache; `ownCache` shapes only a new container, never one already running. Replace it once, so it relaunches
@@ -265,7 +269,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       const read = ended ? await d.launcher.result(r.id, r.kind === "session" ? s.gen : undefined) : undefined;
       apply({ kind: "observed", view, result: completion(r.kind, read?.result), ...(read?.memoryMb !== undefined ? { memoryMb: read.memoryMb } : {}) });
     }
-    if (s.state === "launching" && !view && now.getTime() - r.queued_at.getTime() > queuedExpiryMs) apply({ kind: "queued_expired" });
+    const queued = now.getTime() - r.queued_at.getTime();
+    if (s.state === "launching" && !view && queued > queuedExpiryMs && queued - (await asleep(r.queued_at)) > queuedExpiryMs) apply({ kind: "queued_expired" });
 
     const exit = effects.find((e) => e.kind === "exited");
     if (exit?.kind === "exited") return exited(r, exit.result, s.stopReason);
@@ -340,8 +345,10 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
     const untrusted = r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount;
     await d.launcher.context(r.id, await contextTar(spec.skills, (id) => d.skillDir(r.workspace_id, id)));
+    // The box holds itself to its deadline too: one started after a host sleep gets the time that is left.
+    const deadlineAt = new Date(Date.parse(spec.deadlineAt) + (await sleptMs(store.pool, r.workspace_id, r.created_at, d.now()))).toISOString();
     const launch: LaunchSpec = {
-      kind: "session", image: d.image(), token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
+      kind: "session", image: d.image(), token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt, sessionJson: { ...spec, deadlineAt },
       ...(r.volume ? { volume: r.volume } : {}), ...(spec.plan || untrusted || r.bound ? { ownCache: true as const } : {}),
     };
     return launch_(r, gen, launch);

@@ -3,7 +3,7 @@ import type { Refusal, WorkspaceId } from "../kinds/index.ts";
 import { releaseUnstarted, stampGeneration, type KeyedBilling, type KeyedStatus } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { MIN_OUTPUT, createPriceCache, type CatalogStore, type PriceCache } from "./prices.ts";
-import { deadlines, judged, ranNothing, refusalStatus, retryAfterMs } from "./outcome.ts";
+import { deadlines, judged, ranNothing, refusalStatus, retryAfterMs, unconnected } from "./outcome.ts";
 import { buildRequest } from "./request.ts";
 import { agentPick, resolveId } from "./roles.ts";
 import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream, type Spent } from "./stream.ts";
@@ -36,7 +36,7 @@ export { providerSignin } from "./signin.ts";
 export { createClaude, kindOf as claudeErrorKind } from "./providers/claude.ts";
 export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings, ModelPicksSetting } from "./live.ts";
-export { backoffMs, deadlines, disposition, judged, ranNothing, retryable, retryAfterMs, type Disposition } from "./outcome.ts";
+export { backoffMs, deadlines, disposition, judged, ranNothing, retryable, retryAfterMs, unconnected, type Disposition } from "./outcome.ts";
 export { GENERATION } from "./stream.ts";
 export type { Spent } from "./stream.ts";
 export { AgentModels, ModelError, ModelErrorKind, PROVIDER_CONNECTIONS, PROVIDER_IDS, PROVIDER_LABEL, ProviderIdSchema, ROLES, Turn } from "./types.ts";
@@ -202,7 +202,6 @@ export function createMemory(now: () => number = Date.now): Memory {
   };
 }
 
-const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
 // Only an explicit error answer to a request the gateway would not take (a 4xx other than a timeout, with no generation)
 // proves the embedding was never processed; a 5xx or a bare answer may follow work the vendor bills.
 const ErrorAnswer = z.object({ error: z.object({ message: z.string() }) });
@@ -214,7 +213,6 @@ const refusedUnsent = (res: Response, text: string): boolean => {
     return false;
   }
 };
-const unconnected = (e: unknown) => e instanceof Error && "code" in e && typeof e.code === "string" && UNCONNECTED.has(e.code);
 
 export function createModels(o: ModelsOptions): Models {
   const caches = new Map<string, PriceCache>(o.providers.map((p) => [p.id, createPriceCache(p, o.log, o.catalogs)]));
