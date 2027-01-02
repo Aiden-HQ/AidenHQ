@@ -165,6 +165,13 @@ class HttpError extends Error {
 const discard = (r: Response) => r.body?.cancel().catch(() => {});
 const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
 const transient = (e: unknown): boolean => (e instanceof HttpError ? e.status === 408 || e.status >= 500 : !(e instanceof Refused) && !(e instanceof RateLimited));
+/** What a failed download's error says went wrong: its deadline passed (a host that slept through it too), or the network or the release host failed it. */
+export function causeOf(e: unknown): "timeout" | "network" | undefined {
+  if (e instanceof Error && e.name === "TimeoutError") return "timeout";
+  if (e instanceof HttpError || e instanceof RateLimited) return "network";
+  // Bun's fetch names a connection never made or cut by its code.
+  return e instanceof Error && "code" in e && /^(E?CONN|Connection|ENOTFOUND|EAI_|ENETUNREACH|EHOSTUNREACH|FailedToOpenSocket)/.test(String(e.code)) ? "network" : undefined;
+}
 /** Null when the file does not exist (404); a spent rate limit or another non-ok status throws. */
 async function checkResponse(r: Response, url: string): Promise<Response | null> {
   if (r.status === 404) {

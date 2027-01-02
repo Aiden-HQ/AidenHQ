@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { KEEP } from "./dumps.ts";
 import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, interruption, isDev, next, phaseRow, phaseSeconds, preflight, preStopFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { BOX_NET, PROJECT } from "./compose.ts";
-import { Refused, type ReleaseSource } from "./manifest.ts";
+import { Refused, causeOf, type ReleaseSource } from "./manifest.ts";
 import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
 import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
 
@@ -462,7 +462,8 @@ async function step(host: Host, store: StateStore, s: UpdaterState, run: Run): P
     if (e instanceof Uncertain) throw e;
     // Postgres went away during the step: its outcome is the next attempt's to read, never a rollback or a hard failure.
     if (await dbDown()) throw new Uncertain(`the database stopped answering (${errText(e)})`);
-    return { ok: false, why: errText(e), ...(e instanceof AppsStopped ? { appsStopped: true } : {}) };
+    const cause = causeOf(e);
+    return { ok: false, why: errText(e), ...(e instanceof AppsStopped ? { appsStopped: true } : {}), ...(cause ? { cause } : {}) };
   }
 }
 

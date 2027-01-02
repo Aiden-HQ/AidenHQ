@@ -364,7 +364,7 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
     // the admitted revision answers and clears it with the connection's saved state.
     const keepHang = m.bundle !== undefined && up.rows[0]?.status === "problem" && up.rows[0]?.problem === HANGING_PROBLEM;
     const outage = up.rows[0]?.outage === true && state.status !== "problem";
-    if (!o.preview && !keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status, reason: null });
+    if (!o.preview && !keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check", reason: "module_down" } : { status: state.status, reason: null });
     // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
     if (up.rows[0]?.created === true) {
       await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
@@ -466,7 +466,7 @@ export async function refuseModule(store: Store, ws: WorkspaceId, name: string, 
   await store.tx(async (tx) => {
     await lockRoutines(tx, ws, [name]);
     await upsertModule(tx, ws, name, { tier, version: null, digest, why, services: {} });
-    await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}` });
+    await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}`, reason: "module_down" });
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
     // Its subscriptions go with its declarations; where they stood is kept, so what was logged meanwhile is delivered when it loads.
     await parkSubscriptions(tx, ws, name);

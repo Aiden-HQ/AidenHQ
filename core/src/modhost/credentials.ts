@@ -13,7 +13,7 @@ import { tooShort } from "./redact.ts";
 import { hasSettingRef, signsIn, type ConnectionAuth } from "./connection.ts";
 import type { Registry } from "./registry.ts";
 import type { Reason } from "../kinds/telemetry.ts";
-import { reportHealth, reportStatus, StatusRow, type Health } from "./status.ts";
+import { reportHealth, reportStatus, StatusRow, type Health, type SigninMark } from "./status.ts";
 import { ACCOUNT, errText, log } from "../kinds/index.ts";
 
 // The one credential store (spec 4.13). Tokens are vault files `connections/<connection>/<account>.json` (0600, written
@@ -26,8 +26,8 @@ export type CredentialStore = Credentials & {
   get(connection: string, account?: string): Promise<Credential | undefined>;
   // Saves a sign-in or a pasted key (replacing the account's token) and marks the connection connected.
   // `still`, when given, runs under the account's lock in the same transaction; false saves nothing (a disconnect
-  // landed meanwhile).
-  put(connection: string, account: string, token: StoredToken, still?: (tx: Tx) => Promise<boolean>): Promise<boolean>;
+  // landed meanwhile). `by`: a person's sign-in, as every caller's is unless it says null (a value the install carried or shared).
+  put(connection: string, account: string, token: StoredToken, still?: (tx: Tx) => Promise<boolean>, by?: SigninMark | null): Promise<boolean>;
   // Whether calls naming no account get nothing: no default account, or its token no longer matches the connection's
   // destination. Always false for a connection that holds no credentials.
   /** `account`: the same of that account, which also reads unbound once its sign-in expired. */
@@ -206,27 +206,36 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     return Boolean(now && t.client_id && now !== t.client_id);
   };
 
+  // Whether a new grant brings a scope every sign-in of this release asks for that the one it replaces lacked: the release's doing.
+  const scopesGained = (connection: string, was: StoredToken | undefined, now: StoredToken): boolean => {
+    const auth = authOf(connection);
+    if (auth.kind !== "oauth" || !was?.scope || !now.scope) return false;
+    const [had, has] = [was.scope, now.scope].map((s) => s.split(/[\s,]+/));
+    const grants = (list: string[] | undefined, x: string) => (list ?? []).some((s) => s === x || s.endsWith(`/${x}`));
+    return auth.scopes.always.some((x) => !grants(had, x) && grants(has, x));
+  };
+
   // Every connection that signs with this one's credentials reports the same status. All their rows are locked first,
   // in `reportModuleStatus`'s order, so no report holds one row while waiting on the event head for another.
   // `selfOnly` writes this row alone: a recheck of one row's problem proves nothing about the rows that borrow its sign-in.
   // `keepOutages`: a check that proved this row healthy proves nothing of another row's own endpoint: a sibling whose vendor is
   // not answering keeps its outage.
-  const setStatusChanged = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true; observedAt?: number; selfOnly?: true; keepOutages?: true; appRefused?: true; problem?: string; reason?: Reason } = {}): Promise<boolean> => {
-    const { selfOnly, keepOutages, ...report } = o;
+  const setStatusChanged = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true; observedAt?: number; selfOnly?: true; keepOutages?: true; appRefused?: true; problem?: string; reason?: Reason; signin?: SigninMark } = {}): Promise<boolean> => {
+    const { selfOnly, keepOutages, signin, ...report } = o;
     const names = selfOnly ? [connection] : borrowers(lender(connection));
     const reportTx = async (t: Tx) => {
       const { rows } = await t.query(`select name, outage_since is not null as outage from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [d.ws, names]);
       let changed = false;
       for (const r of rows) {
         if (keepOutages && r.outage === true && r.name !== connection) continue;
-        const x = await reportStatus(t, d.ws, z.string().parse(r.name), { status, ...report });
+        const x = await reportStatus(t, d.ws, z.string().parse(r.name), { status, ...report, ...(signin ? { signin: r.name === lender(connection) ? signin : { ...signin, borrowed: true } } : {}) });
         if (!("kind" in x) && x.changed) changed = true;
       }
       return changed;
     };
     return tx ? reportTx(tx) : d.store.tx(reportTx);
   };
-  const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { observedAt?: number; forget?: true; selfOnly?: true; keepOutages?: true; reason?: Reason } = {}) => void (await setStatusChanged(connection, status, tx, o));
+  const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { observedAt?: number; forget?: true; selfOnly?: true; keepOutages?: true; reason?: Reason; signin?: SigninMark } = {}) => void (await setStatusChanged(connection, status, tx, o));
 
   // A lapsed sign-in: the connection needs connecting when calls naming no account lose their credential; a lapsed
   // second account fails only the calls that name it, so the healthy default keeps serving.
@@ -469,7 +478,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       const cred = await get(b.connection, b.account);
       return cred?.kind === "path_token" ? { headers: {}, account: cred.account, value: cred.value } : undefined;
     },
-    async put(borrower, account, token, still) {
+    async put(borrower, account, token, still, by = {}) {
       const connection = lender(borrower);
       if (!ACCOUNT.test(account)) throw new Error(`bad account name ${account}`);
       const c = connOf(connection)?.decl;
@@ -478,8 +487,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         await lockCredentials(tx, d.ws, connection);
         await lockCredentials(tx, d.ws, connection, account);
         if (still && !(await still(tx))) return false;
-        const { rows } = await tx.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
-        const all = rows.map((r) => Row.parse(r));
+        const { rows } = await tx.query("select account, is_default, expired_at is not null as expired from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
+        const all = rows.map((r) => Row.extend({ expired: z.boolean() }).parse(r));
+        const prior = all.find((r) => r.account === account);
+        const cause = prior && scopesGained(connection, read(connection, account), token) ? { cause: "scopes_added" as const } : {};
         // A connection with one account holds exactly one: a new sign-in replaces it.
         const replaced = c.accounts === "one" ? all.filter((r) => r.account !== account).map((r) => r.account) : [];
         for (const r of replaced) {
@@ -492,7 +503,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
            on conflict (workspace_id, connection, account) do update set connected_at = now(), is_default = excluded.is_default, identity = null, expired_at = null`,
           [d.ws, connection, account, isDefault],
         );
-        await setStatus(connection, "connected", tx);
+        // The sign-in is the connection's when it is its default account's; another account's signed in again is that account's own.
+        await setStatus(connection, "connected", tx, isDefault && by ? { signin: { ...by, ...(all.length ? { again: true } : {}), ...cause } } : {});
+        if (by && prior && !isDefault) await append(tx, d.ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: connOf(connection)?.module.name ?? "", status: "connected", scope: "account", expired: false, was: prior.expired ? "needs_connect" : "connected", by: "person", signin: "again", ...cause } });
         // After the status: the connection rows are locked before the event head, as `reportStatus` takes them.
         for (const r of replaced) await accountEvent(tx, connection, r, false);
         await accountEvent(tx, connection, account, true);

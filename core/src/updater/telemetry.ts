@@ -137,7 +137,7 @@ function errorClass(step: Outcome["failed_step"], s: UpdaterState): Outcome["err
     case "stopped":
       return s.stops?.some((x) => x.code === 137) ? "timeout" : "other";
     default:
-      return "other";
+      return s.cause ?? "other";
   }
 }
 

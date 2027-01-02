@@ -67,6 +67,10 @@ test("an HTTP status on the error or its cause is carried as a number; no messag
   expect(direct).toMatchObject({ component: "update loop", status: 500 });
   expect(JSON.stringify(direct)).not.toMatch(/acme|secret/);
   expect(errorRow({ origin: "server", component: "update loop", fields: new Error("x", { cause: Object.assign(new Error("y"), { statusCode: 429 }) }), site }, opts).status).toBe(429);
+  // The source whose call failed, by its official name, tells one source's failure from another's.
+  const call = (source: string) => errorRow({ origin: "server", component: "sources", fields: Object.assign(new Error("x"), { source }), site }, { ...opts, officialSource: (x) => (x === "slack" ? "slack" : null) });
+  expect([call("slack").source, call("acme_crm").source]).toEqual(["slack", "custom"]);
+  expect(call("slack").fingerprint).not.toBe(call("acme_crm").fingerprint);
   // Out of range, not a number or absent: none; and an error without a status keeps the fingerprint it always had.
   const plain = errorRow({ origin: "server", component: "update loop", fields: new Error("x"), site }, opts);
   expect(errorRow({ origin: "server", component: "update loop", fields: Object.assign(new Error("x"), { status: 99999 }), site }, opts).status).toBeNull();
@@ -255,6 +259,19 @@ test("an hour's liveness says which listeners ended and how, and which release t
   await w.q("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'slack', 'slack', 'src_slack_telemetry')", [w.ws]);
   await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'slack', 'T-acme', now())", [w.ws]);
   const clock = { at: Date.parse("2026-12-11T11:10:00Z") };
+  // A sleep that began before the hour and ended in it, one that ended the hour before, and a restart.
+  const marks = [["suspend", "2026-12-11T10:59:00Z", 600_000], ["suspend", "2026-12-11T11:20:00Z", 7_200_000], ["boot", "2026-12-11T11:30:00Z", 45_000]].map(([kind, at, ms]) => ({ kind, at, ms }));
+  await w.q(
+    `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, '2026-12-11T11:59:00Z', '2026-12-11T11:30:00Z', 1, $2)
+     on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, events = excluded.events`,
+    [w.ws, JSON.stringify(marks)],
+  );
+  // A scope 10 minutes past its planned poll; one waiting for a sign-in and a finished history are not late.
+  const scope = (name: string, state: string, next: string, auth: unknown) =>
+    w.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms, next_at, auth, retired_at) values ($1, 'slack', 'T-acme', $2, $3, 'keep', 1, 60000, $4, $5, case when $3 = 'retired' then now() end)", [w.ws, name, state, next, auth === null ? null : JSON.stringify(auth)]);
+  await scope("C1", "starting", "2026-12-11T11:50:00Z", null);
+  await scope("C2", "starting", "2026-12-10T11:50:00Z", { connection: "slack", message: "acme", fails: 1 });
+  await scope("history:C3", "retired", "2026-12-01T00:00:00Z", null);
   const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: () => undefined }, consent: async () => true, officialSource: (x) => (x === "slack" ? "slack" : null), webDir: "/nonexistent", now: () => clock.at });
   h.start();
   await h.tick();
@@ -277,7 +294,7 @@ test("an hour's liveness says which listeners ended and how, and which release t
     await h.tick();
     const [row] = (await w.q("select source_id, body from events.log where workspace_id = $1 and kind = $2", [w.ws, HOUR_KIND])) as { source_id: string; body: unknown }[];
     const live = hourEvents({ sourceId: row!.source_id, body: row!.body }, id).events.find((e) => e.kind === "kernel.liveness");
-    expect(Event.parse(live)).toMatchObject({ listen_ends: [{ source: "slack", reason: "worker_restarted", n: 1 }], update_blocked: { to: release, reason: "manual_upgrade" } });
+    expect(Event.parse(live)).toMatchObject({ listen_ends: [{ source: "slack", reason: "worker_restarted", n: 1 }], update_blocked: { to: release, reason: "manual_upgrade" }, slept_s: 7_200, down_s: 45, feeds: [{ source: "slack", scopes: 2, poll_late_s: 600 }] });
     expect(JSON.stringify(row!.body)).not.toMatch(/acme/);
   } finally {
     await h.stop();

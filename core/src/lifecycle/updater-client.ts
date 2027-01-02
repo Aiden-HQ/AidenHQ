@@ -9,7 +9,7 @@ import type { FleetHost } from "../runtime/index.ts";
 import type { NextReleaseCheck } from "./module-compat.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 import { compareCore, log } from "../kinds/index.ts";
-import { TelemetryHost, type UpdateBlock, wireRelease } from "../kinds/telemetry.ts";
+import { ReviewRefusal, TelemetryHost, type UpdateBlock, wireRelease } from "../kinds/telemetry.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 // With `cause` and `episode` an entry is the fleet's incident (raised, or `resolved` on the recovery the updater saw); without, the owner's notice.
@@ -213,7 +213,7 @@ type UpdateLoopDeps = {
 export const PLATFORM_MANAGED = "this install is updated by its platform";
 
 // Telemetry's record of a waiting release the automatic update did not start (lifecycle/telemetry-health.ts).
-type UpdateBlockObserver = (to: string, reason: UpdateBlock) => void;
+type UpdateBlockObserver = (to: string, reason: UpdateBlock, refusedAs?: ReviewRefusal) => void;
 let updateBlocked: UpdateBlockObserver | undefined;
 export function observeUpdateBlocks(fn: UpdateBlockObserver | undefined): void {
   updateBlocked = fn;
@@ -273,10 +273,12 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   }
 
   // What kept the automatic update from starting a release; the owner's own Update now and Retry are never counted.
-  const blocked = (auto: boolean, release: string, reason: UpdateBlock) => {
+  const blocked = (auto: boolean, release: string, reason: UpdateBlock, refusedAs?: ReviewRefusal) => {
     const to = wireRelease(release);
-    if (auto && to) updateBlocked?.(to, reason);
+    if (auto && to) updateBlocked?.(to, reason, refusedAs);
   };
+  // The code our own reviewer puts first in a refusal's reason (update-reviewer.ts); never its words.
+  const codeOf = (reason: string | undefined) => ReviewRefusal.safeParse(reason?.split(":", 1)[0]).data;
 
   // `chain`: the owner's Update now, which goes on hop by hop to the newest release (a Retry stays on its one release).
   async function consider(s: UpdaterStatus, now: boolean, o: { retry?: RefusedUpdate | undefined; chain?: boolean } = {}): Promise<string> {
@@ -296,7 +298,8 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     // A refusal is kept by digest in the database: a rejected release is never installed by forgetting. The owner's Retry
     // (or Update now) re-runs that refusal through the review with the owner's own attribution (never a bypass), and only that one.
     if (!asked && (refused.has(digest) || (await d.refusals.has(digest)))) {
-      blocked(auto, a.release, "review_refused");
+      const kept = await d.refusals.latest();
+      blocked(auto, a.release, "review_refused", kept?.manifestSha256 === digest ? codeOf(kept.reason) : undefined);
       return `${a.release} was refused by the review`;
     }
     // The night's own filing waits for the updater's word: the window, auto-update and a failed release's retry record are its.
@@ -305,7 +308,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     const verdict = await reviewUpdate(d.review, { release: a.release, manifestSha256: digest, compareUrl: link(s.running_kernel, kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel, ...(a.manifest ? { manifest: a.manifest } : {}), ...(asked ? { ownerRequested: true } : {}) }, d.refusals);
     if (verdict !== "approved") {
       refused.add(digest);
-      blocked(auto, a.release, "review_refused");
+      blocked(auto, a.release, "review_refused", codeOf(verdict.refused));
       return `${a.release} was refused: ${verdict.refused}`;
     }
     // The owner may have turned automatic updates off, or the night ended, while the review ran: only "Update now" bypasses them.

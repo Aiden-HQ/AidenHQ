@@ -193,3 +193,53 @@ test("delivered alerts and decisions go by cause, on the day the write delivered
   expect(owner?.queued_over_24h).toBe(1);
   for (const s of SECRETS) expect(x.bodies.join("")).not.toContain(s);
 });
+
+test("work whose run failed ends by itself or by a person, from who acted; one still stopped is open, never healed", async () => {
+  const w = await fresh();
+  const agent = await w.agent("stopper");
+  const other: Actor = { kind: "agent", agent, attempt: AttemptId.parse("a1") };
+  const failed = (code: string) => JSON.stringify({ kind: "failed", code, why: "Acme merger" });
+  /** One piece of work: its runs (when each ended, and how), then how the work itself ended. */
+  const work = async (n: number, runs: [string, string][], end: { at: string; as: "done" | "abandoned" } | null, rev = 1) => {
+    const task = await w.task(agent, { title: "Acme merger plan" });
+    const item = `work:stops:${n}`;
+    await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state, ended_at) values ($1, $2, $3, $4, 0, $5, $2, $6, $7)", [w.ws, item, agent, task, rev, end?.as ?? "open", end ? at(end.at) : null]);
+    for (const [i, [hhmm, code]] of runs.entries())
+      await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, outcome, started_at, ended_at) values ($1, $2, $3, $4, $2, $5, 'owner', $6, $7, $8::timestamptz - interval '1 minute', $8)", [
+        w.ws, `${item}:${i}`, agent, task, item, code === "done" ? "done" : "failed", code === "done" ? null : failed(code), at(hhmm),
+      ]);
+    return { task, item };
+  };
+  const retry = (task: TaskId, hhmm: string, actor: Actor) => log(w, { kind: "attempt.retry", at: at(hhmm), task, actor });
+  const words = (task: TaskId, hhmm: string) =>
+    w.q("insert into core.inputs (workspace_id, agent_id, task_id, revision, sender, authority, body, at) values ($1, $2, $3, 2, $4, 'owner', '{}', $5)", [w.ws, agent, task, JSON.stringify(w.owner), at(hhmm)]);
+  const told = (item: string) => w.q("insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, 'failed:' || $2, $2, 'episode')", [w.ws, item]);
+
+  // Resumed by itself after 20 minutes, twice failed; an agent's Retry; and work the owner wrote on while it was coming back anyway.
+  await work(1, [["10:00", "provider"], ["10:10", "lost"], ["10:20", "done"]], { at: "10:20", as: "done" });
+  const byAgent = await work(2, [["10:00", "error"], ["10:20", "done"]], { at: "10:20", as: "done" });
+  await retry(byAgent.task, "10:10", other);
+  const ahead = await work(3, [["10:00", "lost"], ["10:20", "done"]], { at: "10:20", as: "done" }, 2);
+  await words(ahead.task, "10:05");
+  // The owner pressed Retry; wrote on work that had stopped; closed it.
+  const pressed = await work(4, [["10:00", "error"], ["13:00", "done"]], { at: "13:00", as: "done" });
+  await retry(pressed.task, "12:50", w.owner);
+  const said = await work(5, [["10:00", "no_reply"], ["13:00", "done"]], { at: "13:00", as: "done" }, 2);
+  await told(said.item);
+  await words(said.task, "12:50");
+  const closed = await work(6, [["10:00", "timeout"]], { at: "13:00", as: "abandoned" });
+  await log(w, { kind: "task.cancelled", at: at("13:00"), task: closed.task, actor: w.owner });
+  // Not stops: the owner's own limit, and work that never failed.
+  await work(7, [["10:00", "spend_limit"], ["10:20", "done"]], { at: "10:20", as: "done" });
+  await work(8, [["10:20", "done"]], { at: "10:20", as: "done" });
+  // Still stopped: open.
+  const open = await work(9, [["10:00", "error"]], null);
+  await w.q("update core.pending set item = $3, failed_rev = revision, live_run = null where workspace_id = $1 and task_id = $2", [w.ws, open.task, open.item]);
+
+  const x = exporter(w);
+  await x.run();
+  const stops = one(x.events(), "work.daily")?.stops;
+  // 20 minutes: the 30-minute bucket; 3 hours: the 4-hour one.
+  expect(stops).toEqual({ itself: { n: 3, s: [0, 0, 0, 3, 0, 0, 0, 0, 0] }, person: { n: 3, s: [0, 0, 0, 0, 0, 3, 0, 0, 0] }, retried: 1, continued: 1, open: 1 });
+  for (const s of SECRETS) expect(x.bodies.join("")).not.toContain(s);
+});

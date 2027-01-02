@@ -8,6 +8,13 @@ import { closeSignin, setup, tokenFile } from "../signin-world.ts";
 
 afterEach(closeSignin);
 
+/** What the log says each of a connection's moves was, for product telemetry. */
+const moves = async (s: Awaited<ReturnType<typeof setup>>, connection: string) =>
+  (await s.w.q("select body from events.log where workspace_id = $1 and kind = 'connection.status' and body->>'connection' = $2 and body ? 'from' order by position", [s.w.ws, connection])).map((r) => {
+    const { from, status, reason, by, signin } = r.body as Record<string, unknown>; // as: the row's own JSON object
+    return [from, status, reason, by, signin].filter((x) => x !== null && x !== undefined).join(" ");
+  });
+
 test("a client-bound grant reads as signed out once the owner pastes another app's client id, and Connect again signs in with the new one", async () => {
   const s = await setup();
   await s.connect("sgn-bound");
@@ -25,6 +32,8 @@ test("a client-bound grant reads as signed out once the owner pastes another app
   expect(again.start.searchParams.get("client_id")).toBe("app-two");
   expect((await s.land(again.back)).status).toBe(200);
   expect(await s.status("sgn-bound")).toEqual({ status: "connected", problem: null });
+  // Each sign-in is a person's, and the one the owner's new app called for follows from it.
+  expect(await moves(s, "sgn-bound")).toEqual(["needs_connect connected person first", "connected needs_connect app_changed", "needs_connect connected person again"]);
   // A tab opened for the app the owner has since replaced never saves over the new grant.
   const staleTab = await s.authorize("sgn-bound");
   await s.w.host.secrets.ownerSave("sgnvendor", "bound_id", "app-three");
@@ -53,6 +62,8 @@ test("fresh connect and reconnect", async () => {
   expect(before?.value).toBeTruthy();
   expect(after?.value).not.toBe(before?.value);
   expect((await s.w.host.credentials.headers({ connection: "sgn-dyn", account: "default" }))?.headers).toEqual({ authorization: `Bearer ${after?.value}` });
+  // Signing in over a connection that still worked moves nothing, and is logged as that.
+  expect(await moves(s, "sgn-dyn")).toEqual(["needs_connect connected person first", "connected connected person again"]);
   // The registered client is reused while its redirect stands.
   expect(s.v.stats.register).toBe(1);
   expect(await (await s.post("/c/sgn-dyn/auth/check", {})).json()).toEqual({ ok: true });
@@ -291,6 +302,8 @@ test("a new revision that adds a borrower's declared host asks for a sign-in ins
   const again = await s.w.restart();
   try {
     expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: null });
+    // The release asked for it, not the vendor or the owner.
+    expect((await moves(s, "sgn-lend")).at(-1)).toBe("connected needs_connect release_changed");
     const host = again.modules;
     if (!host) throw new Error("the restarted core has no module host");
     // A credentialed read may reach the newly declared host: the saved grant is never sent there.

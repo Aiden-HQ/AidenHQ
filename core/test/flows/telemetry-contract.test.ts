@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { createHash } from "node:crypto";
+import { MALICE_CODES } from "@aidenhq/core-sdk/reviewer";
 import { exampleBatches, exampleEnv as env, telemetryExamples } from "../../src/kinds/telemetry-examples.ts";
-import { Batch, BatchEnvelope, chunk, contactEmail, envOff, Event, MAX_BYTES, parseEvent, serialize, TelemetryHost, type TelemetryEvent } from "../../src/kinds/telemetry.ts";
+import { Batch, BatchEnvelope, chunk, contactEmail, envOff, Event, MAX_BYTES, parseEvent, ReviewRefusal, serialize, TelemetryHost, type TelemetryEvent } from "../../src/kinds/telemetry.ts";
 
 const INSTALL = "8a6f2c1e-4b7d-4e2a-9c3f-1d2e3f4a5b6c";
 const day = telemetryExamples("2026-12-11");
@@ -36,6 +37,10 @@ describe("contract", () => {
       for (const p of producers) expect(day[p].some((e) => e.kind === kind), `${p} and ${kind}`).toBe(parseEvent(p, sample).ok);
     }
     for (const b of exampleBatches(INSTALL, "2026-12-11", "2026-12-12T00:00:00.000Z")) expect(() => serialize(b)).not.toThrow();
+  });
+
+  test("the update review's refusals are the reviewer's own codes", () => {
+    expect(ReviewRefusal.options).toEqual([...MALICE_CODES]);
   });
 
   test("every string field is bounded", () => {

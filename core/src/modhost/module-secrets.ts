@@ -2,6 +2,7 @@ import { z } from "zod";
 import { errText, isMap, type Refusal } from "../kinds/index.ts";
 import { authOf, signingSecret } from "./connection.ts";
 import type { Vault } from "./moddb.ts";
+import type { SigninMark } from "./status.ts";
 import { tooShort } from "./redact.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 
@@ -87,12 +88,14 @@ export function moduleSecrets(d: {
   vault: Vault;
   registry: Pick<Registry, "modules">;
   // The credential store (credentials.ts), where a connection signing with a secret holds it.
-  creds: { put(connection: string, account: string, token: { access_token: string }): Promise<unknown>; accounts(connection: string): Promise<{ account: string }[]>; remove(connection: string, account: string): Promise<unknown> };
+  creds: { put(connection: string, account: string, token: { access_token: string }, still?: undefined, by?: SigninMark | null): Promise<unknown>; accounts(connection: string): Promise<{ account: string }[]>; remove(connection: string, account: string): Promise<unknown> };
   check: SecretCheck;
   // The connections read the changed secret again: a sign-in client's id may be what saved accounts were granted to.
   rebind(): Promise<void>;
   // A module setting changed: a connection signed by a map reads connected from its first entry on.
   changed(): Promise<void>;
+  // The owner replaced an entry of a map secret: an agent's own app was given new tokens.
+  reentered(module: string, secret: string): Promise<void>;
 }): ModuleSecrets {
   const get = (module: string, name: string) => readModuleSecret(d.vault, module, name);
   const undeclared = (module: string, name: string): Refusal | undefined => {
@@ -105,12 +108,13 @@ export function moduleSecrets(d: {
     const why = value && signingWith(module, name).length ? tooShort(value) : undefined;
     return why ? { kind: "refused", code: "invalid", why } : undefined;
   };
-  const write = async (module: string, name: string, value: string): Promise<{ ok: true }> => {
+  // `by`: the owner's own press (credentials.ts `put`), or null for a value no person gave now.
+  const write = async (module: string, name: string, value: string, by: SigninMark | null): Promise<{ ok: true }> => {
     if (value) await d.vault.put(moduleSecretName(module, name), value);
     // Cleared in place (an empty file reads as unset): a container that mounted the file keeps reading the same inode when a value is pasted again.
     else if (get(module, name) !== undefined) await d.vault.put(moduleSecretName(module, name), "");
     for (const [connection] of signingWith(module, name)) {
-      if (value) await d.creds.put(connection, "default", { access_token: value });
+      if (value) await d.creds.put(connection, "default", { access_token: value }, undefined, by);
       else for (const a of await d.creds.accounts(connection)) await d.creds.remove(connection, a.account);
     }
     await d.rebind();
@@ -133,7 +137,8 @@ export function moduleSecrets(d: {
       const bad = (await d.check(value ? { module, name, op: "set", value, ...(o?.issued ? { issued: true as const } : {}) } : { module, name, op: "clear" })) ?? undeclared(module, name) ?? shortCredential(module, name, value);
       if (bad) return bad;
       await d.vault.remove(asideName(module, name));
-      return write(module, name, value);
+      // A value the vendor gave with a sign-in is part of that one sign-in.
+      return write(module, name, value, o?.issued ? { borrowed: true } : {});
     },
     async put(module, name, value) {
       const bad = undeclared(module, name) ?? shortCredential(module, name, value);
@@ -141,7 +146,7 @@ export function moduleSecrets(d: {
       const pattern = d.registry.modules.get(module)?.manifest.secrets?.[name]?.shape?.pattern;
       if (pattern && value && !new RegExp(pattern).test(value)) return { kind: "refused", code: "invalid", why: `${name} doesn't have its declared shape` };
       await d.vault.remove(asideName(module, name));
-      return write(module, name, value);
+      return write(module, name, value, null);
     },
     async ownerSaveEntry(module, secret, key, entry) {
       if (!MAP_KEY.test(key)) return { kind: "refused", code: "invalid", why: `bad secret map key ${key}` };
@@ -151,10 +156,12 @@ export function moduleSecrets(d: {
       const bad = (await d.check({ module, name: secret, key, op: entry ? "set" : "clear", ...(value ? { value } : {}) })) ?? undeclared(module, secret);
       if (bad) return bad;
       const map = readMap(module, secret);
+      const replaced = entry !== null && key in map;
       if (entry === null) delete map[key];
       else map[key] = entry;
       await d.vault.put(moduleSecretName(module, secret), JSON.stringify(map));
       await d.changed();
+      if (replaced) await d.reentered(module, secret);
       return { ok: true };
     },
     async shareSet(set, unset) {
@@ -170,18 +177,18 @@ export function moduleSecrets(d: {
       try {
         for (const c of set) {
           if (d.vault.get(asideName(c.module, c.secret)) === undefined) await d.vault.put(asideName(c.module, c.secret), JSON.stringify({ v: get(c.module, c.secret) ?? null }));
-          await write(c.module, c.secret, c.value);
+          await write(c.module, c.secret, c.value, null);
         }
         for (const c of unset) {
           const aside = d.vault.get(asideName(c.module, c.secret));
           if (aside === undefined) continue;
-          await write(c.module, c.secret, z.object({ v: z.string().nullable() }).parse(JSON.parse(aside)).v ?? "");
+          await write(c.module, c.secret, z.object({ v: z.string().nullable() }).parse(JSON.parse(aside)).v ?? "", null);
           await d.vault.remove(asideName(c.module, c.secret));
         }
         return { ok: true };
       } catch (e) {
         for (const t of touched.reverse()) {
-          await write(t.module, t.secret, t.value ?? "");
+          await write(t.module, t.secret, t.value ?? "", null);
           if (t.aside === undefined) await d.vault.remove(asideName(t.module, t.secret));
           else await d.vault.put(asideName(t.module, t.secret), t.aside);
         }

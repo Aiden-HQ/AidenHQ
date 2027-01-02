@@ -81,7 +81,7 @@ export function claudeSignin(d: ProviderSigninDeps) {
   }
 
   // The box's login, its plan, and one real call; the account's address is all that is kept.
-  async function claudeVerify(ws: WorkspaceId): Promise<Connected | Refusal> {
+  async function claudeVerify(ws: WorkspaceId, signedIn = false): Promise<Connected | Refusal> {
     const gen = claudeGeneration;
     const signedOut = refuse("signin_failed", "Claude was signed out meanwhile. Sign in with Connect Claude.");
     const b = box();
@@ -115,7 +115,7 @@ export function claudeSignin(d: ProviderSigninDeps) {
     const who = (s.email ?? "").slice(0, 200) || "claude";
     await d.credentials.saveSecret(CLAUDE_ACCOUNT, who);
     b.changed?.();
-    await reportCheck(d, ws, "claude", { account: who });
+    await reportCheck(d, ws, "claude", { account: who }, signedIn);
     return { state: "connected", account: who };
   }
 
@@ -142,7 +142,7 @@ export function claudeSignin(d: ProviderSigninDeps) {
     if (p.exited) {
       if (p.code !== 0) return refused(p);
       logins.delete(ws);
-      return done(await claudeVerify(ws));
+      return done(await claudeVerify(ws, true));
     }
     const code = pasted.trim();
     if (!LOGIN_CODE.test(code)) return refuse("signin_failed", "That doesn't look like the code claude.ai showed after you signed in. Copy it with its button and paste it whole.");
@@ -156,7 +156,7 @@ export function claudeSignin(d: ProviderSigninDeps) {
         // The box holds the new login now: a check begun before it never saves the old one, and the warm process goes.
         claudeGeneration++;
         b.changed?.();
-        return await claudeVerify(ws);
+        return await claudeVerify(ws, true);
       } finally {
         delete p.finish;
       }

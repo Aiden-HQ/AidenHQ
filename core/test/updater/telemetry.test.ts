@@ -301,3 +301,17 @@ test("a Mac VM or graduation install says so in every batch; an absent, empty or
     expect(t.posts[0]?.env.host_kind).toBe(want);
   }
 });
+
+test("an update that failed before its stop says whether the network or a deadline did it", async () => {
+  const t = world();
+  await t.w.store.write(state("good", { to: PREVIOUS, from: null, settled: true }));
+  const errors = [new DOMException("The operation timed out.", "TimeoutError"), Object.assign(new Error("secret.example"), { code: "ECONNRESET" }), new Error("the digest differs")];
+  for (const e of errors) {
+    const host = fakeHost([], { digest: "another" });
+    host.server!.selfReplace = () => Promise.reject(e);
+    await runUpgrade(host, t.w.store, TARGET, { origin: "kernel", nightly: true, manifestSha256: "9".repeat(64), now: () => new Date((t.clock.t += 1_000)) });
+  }
+  await t.w.telemetry.drain();
+  expect(t.posts.flatMap((b) => b.events).map((e) => [e.failed_step, e.error_class])).toEqual([["verified", "timeout"], ["verified", "network"], ["verified", "other"]]);
+  expect(JSON.stringify(t.posts)).not.toContain("secret");
+});

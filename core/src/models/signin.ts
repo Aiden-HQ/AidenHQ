@@ -38,7 +38,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     const r = await k.check(key);
     if (r === true) {
       await d.credentials.saveSecret(k.secret, key);
-      await reportCheck(d, ws, id, r);
+      await reportCheck(d, ws, id, r, true);
       return { state: "connected" };
     }
     // `key_rejected`: the key itself is wrong, so nothing is kept. A transient failure below is kept as `problem`.

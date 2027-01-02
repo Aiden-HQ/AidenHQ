@@ -43,18 +43,30 @@ producers (the updater, the kernel, or both).
   below). An hour that began before a
   consent boundary is never sent. The updater's `host.health` never stands in for the kernel's own liveness. It sends only while the
   updater's `telemetry` says on and the `telemetry` setting is not `off`; an install with no updater sends nothing.
+  - `slept_s` and `down_s`: seconds the host slept, and seconds no kernel ran, from the gaps the kernel's heartbeat records.
+    Each gap counts whole in the hour it ended.
+  - `feeds`: `poll_late_s` is how long past its planned time a source's latest poll is (none due: null). Finished histories and
+    scopes waiting for a sign-in are left out, so a large value is a stuck feed. `poll_age_s` is its older form, now null.
   - `listen_ends`: push listeners that ended unasked in the hour, by source (official name or `custom`) and how:
     `worker_restarted`, `lease` (another runtime took it), `timeout`, `replaced` or `failed`. A kernel stop, a disconnect, a
     module switched off and a listen that returns cleanly are not counted. A partial hour (a restart) carries no liveness.
   - `update_blocked`: the release the automatic update is not starting and why (`manual_upgrade`, `review_refused`,
-    `updater_refused`, `retry_requires_owner`), as last seen in that hour. Waiting for the night window is not a block.
+    `updater_refused`, `retry_requires_owner`), as last seen in that hour; `refused_as` is the review's own code
+    for a refusal. Waiting for the night window is not a block.
+- **Connections** (`connection.transition`): what moved (`scope`: the connection, one of its `account`s, an agent's own `app`, or a
+  `need` such as an organization's sign-on), from what to what, and why as a code. The end of an outage also says:
+  - `by`: a `person` who signed in, or `itself` (a refresh, a retry, a check), as the action recorded it. A need's end does not say.
+  - `signin`: `first` or `again`, on every sign-in a person finished. One from `connected` replaced a sign-in that still worked.
+  - `cause`: why it was down. `release_changed`, `scopes_added`, `app_outdated`, `module_refused` and `module_down` are AidenHQ's doing, not the
+    vendor's or the person's.
+  - `down_s`: how long it was down; unknown for an account or a need.
 - **Runs, model calls, tool calls and setup** (`core/src/lifecycle/telemetry-runs.ts`, on the page with the daily counts): per
   closed UTC hour (sent two hours after it closes, so model calls are settled and priced; the last 48 hours at most),
-  `run.hourly` by agent role, harness, provider, model, end code and failure `cause` (`runCause`: from the end code and the model gateway's last call for the attempt, never from text: `model_auth`, `model_credit`, `model_rate`, `model_error`, `spend_limit`, `box_start`, `tools_unreachable`, `stalled`, `timeout`, `harness_exit`, `other`; null for a run that finished); `model.hourly`, the spend ledger's one rollup (calls, tokens, cached tokens, cost) by agent role, provider, model,
+  `run.hourly` by agent role, harness, provider, model, end code and failure `cause` (`runCause`: from the end code and the model gateway's last call for the attempt, never from text: `model_auth`, `model_credit`, `model_rate`, `model_error`, `model_output`, `spend_limit`, `box_start`, `tools_unreachable`, `stalled`, `timeout`, `harness_exit`, `other`; null for a run that finished); `model.hourly`, the spend ledger's one rollup (calls, tokens, cached tokens, cost) by agent role, provider, model,
   outcome and HTTP status; `tool.hourly` by connection and access with failures by class. Latencies, durations and steps are
   counts in fixed buckets (`MS_BUCKETS`, `S_BUCKETS`, `STEP_BUCKETS`), so the receiver merges any hours and installs. A run's end
   code and a tool call's failure class are literals recorded where they happened (`core.attempts.outcome.code`,
-  `core.tool_calls.failure`). An `error.fingerprint` also carries the HTTP `status` the error or its cause had, when it had one (a number, never its text). The updater's `host_kind` is `server`, `mac-vm`, or `test` (a release-graduation install: the harness sets `AIDENHQ_HOST_KIND=test`; the receiver keeps those out of user counts). A model goes as the gateway used it (an id the vendor billed a generation for, or a catalog lists), an alias without its `~`; anything else, or an id of other than plain id characters, is `other`; an agent only by the key an
+  `core.tool_calls.failure`). An `error.fingerprint` also carries the HTTP `status` the error or its cause had, when it had one (a number, never its text), and the `source` whose call failed (an official name or `custom`). The updater's `host_kind` is `server`, `mac-vm`, or `test` (a release-graduation install: the harness sets `AIDENHQ_HOST_KIND=test`; the receiver keeps those out of user counts). A model goes as the gateway used it (an id the vendor billed a generation for, or a catalog lists), an alias without its `~`; anything else, or an id of other than plain id characters, is `other`; an agent only by the key an
   official module ships (else `custom`). `tool.hourly` also names up to ten failing tools (`failed_tools`: the shipped
   tool name and its failures), for the kernel's and official modules' tools only. `setup.milestone` goes once per milestone (onboarded, first model call, first
   connection, first finished run) with the seconds from the install's first start; an install already past one when it updated
@@ -77,6 +89,9 @@ producers (the updater, the kernel, or both).
   - `pages`: alerts and decision notices delivered that day, by cause (`spend_limit`, `provider`, `task_failed`, `incident`,
     `connection`, `update`, `write`, `agent`, `other`).
   - `queued_over_24h`: alerts, decisions and reports still queued after a day; with the newest day only.
+  `work.daily` also counts `stops`: work whose run failed and that ended that day, `itself` (a resume, an automatic retry, an agent)
+  or by a `person` who pressed Retry (`retried`), wrote on the stopped task (`continued`) or closed it, with how long it took in
+  buckets. `open` is the tasks stopped now; they are never counted as ended.
 - **Off**: the setting (Settings › Privacy), or `DO_NOT_TRACK=1` / `AIDENHQ_TELEMETRY=off` on the server. An environment opt-out
   seen by any updater process (the `update` command records it before its unit starts) is recorded in `telemetry.json` and stays
   until `AIDENHQ_TELEMETRY=on`. The setting's value is the owner's latest saved word, whatever became of its host apply (a failed
@@ -104,6 +119,17 @@ producers (the updater, the kernel, or both).
   sends that one (never one rebuilt or returned by the browser) to `POST /v1/report`. A report is sent by hand, so it goes
   whether or not telemetry is on; an install with no updater can't send one. The note is the only free text and is never
   logged by the kernel.
+
+## Reading reliability
+
+The question is how often a person has to step in to keep an install running. Each problem that ended says how: by itself, or by a
+person. One still open is its own state.
+
+- **Connections**: `connection.transition` with `to: connected`. `by: person` is a reconnect, unless it came from `connected` with no
+  cause (the person chose to) or is a `first` sign-in. `by: itself` is a drop that healed.
+- **Updates**: `update.outcome`. `trigger: night` needed nobody; `update_now`, `cli` and `install` are a person's.
+- **Stopped work**: `work.daily` `stops`, by who ended it.
+- **Sleep**: `slept_s` tells a host that was asleep from one that failed.
 
 ## What the receiver keeps
 

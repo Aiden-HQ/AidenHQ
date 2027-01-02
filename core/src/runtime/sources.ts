@@ -29,17 +29,17 @@ export function registerSourceOps(host: ModuleHost): void {
   host.registerOpNamespace("subscriber", z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9_-]*$/));
 }
 
-const ok = (what: string, r: Awaited<ReturnType<ModuleHost["workers"]["invoke"]>>): unknown => {
+const ok = (source: string, op: string, r: Awaited<ReturnType<ModuleHost["workers"]["invoke"]>>): unknown => {
   if ("ok" in r) return r.value;
-  // `invoke`: how the call ended, typed (a lost listener is counted by it: sources/push.ts).
-  throw Object.assign(new Error(`${what}: ${r.error}: ${r.why}`), { invoke: r.error });
+  // `invoke`: how the call ended, typed (a lost listener is counted by it: sources/push.ts). `source`: whose call it was (product telemetry).
+  throw Object.assign(new Error(`source ${source}.${op}: ${r.error}: ${r.why}`), { invoke: r.error, source });
 };
 
 // The kernel's `now` goes with every `start` and `fetch`: a module times "now" by it, never by its own clock, so a replay at another
 // time sends the requests its tape holds.
 export function workerSourceCalls(host: ModuleHost): SourceCalls {
   const call = async (src: LoadedSource, op: (typeof SOURCE_OPS)[number], input: unknown, deadlineMs: number, account?: string) =>
-    ok(`source ${src.decl.name}.${op}`, await host.workers.invoke(src.module, `source:${src.decl.name}.${op}`, input, deadlineMs, account === undefined ? {} : { bound: { connection: src.connection, account } }));
+    ok(src.decl.name, op, await host.workers.invoke(src.module, `source:${src.decl.name}.${op}`, input, deadlineMs, account === undefined ? {} : { bound: { connection: src.connection, account } }));
   return {
     scopes: (src, account, ms) => call(src, "scopes", { account }, ms, account),
     start: (src, account, scope, since, ms, now) => call(src, "start", { account, scope, since: since === "now" ? "now" : since.toISOString(), now: now.toISOString() }, ms, account),
@@ -49,7 +49,8 @@ export function workerSourceCalls(host: ModuleHost): SourceCalls {
     summonCheck: (src, account, input, ms) => call(src, "summon_check", { account, ...input }, ms, account),
     listen: async (src, account, o) =>
       ok(
-        `source ${src.decl.name}.listen`,
+        src.decl.name,
+        "listen",
         await host.workers.invoke(src.module, `source:${src.decl.name}.listen`, { account, position: o.position }, LEASE_MS, {
           bound: { connection: src.connection, account },
           renew: { everyMs: RENEW_MS, extendMs: LEASE_MS, holds: o.holds },
@@ -77,7 +78,7 @@ export async function hostSources(host: DeclHost, schema: SchemaDeps, ws: Worksp
     for (const [name, entry] of Object.entries(m.manifest.sources ?? {})) {
       if (only && !only.has(`${m.name}/${name}`)) continue;
       try {
-        const r = DeclResult.parse(ok(`source ${name}.decl`, await host.workers.invoke(m.name, `source:${name}.decl`, {}, DECL_MS)));
+        const r = DeclResult.parse(ok(name, "decl", await host.workers.invoke(m.name, `source:${name}.decl`, {}, DECL_MS)));
         // Checked before any schema exists, so a module gets one only for a source its manifest declares.
         if (!z.object({ name: z.literal(name) }).safeParse(r.decl).success) throw new Error(`the declaration does not name source ${name}`);
         const decl = await applySchema(schema, ws, m.name, r.decl);

@@ -11,6 +11,7 @@ const FIX: Record<RunCause, RunFailure["fix"]> = {
   model_credit: "credit",
   model_rate: "retry",
   model_error: "retry",
+  model_output: "retry",
   spend_limit: "limit",
   box_start: "retry",
   tools_unreachable: "retry",

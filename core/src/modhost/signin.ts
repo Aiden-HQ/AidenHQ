@@ -6,6 +6,7 @@ import { signinFailed } from "../work/index.ts";
 import { z } from "zod";
 import { readJson, type Handler, type Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
+import type { Reason } from "../kinds/telemetry.ts";
 import { ACCOUNT, errText, type ConnectOffer, type Holding, type Refusal, refuse, type WorkspaceId, log } from "../kinds/index.ts";
 import { within } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -242,6 +243,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     return d.pair ? { decl, pair: d.pair } : refuse("not_wired", `${connection}'s adapter isn't placed on this install`);
   };
   const isAdapter = (connection: string) => d.registry.connection(connection)?.transport === "adapter";
+  // The adapter connections the owner is pairing now: the link that lands is their sign-in, never an adapter back by itself.
+  const pairing = new Set<string>();
+  const linkedBy = (connection: string) => (pairing.delete(connection) ? { signin: {} } : {});
   const setProblem = (connection: string, problem: string, observedAt: number) => d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "problem", problem, observedAt }));
   // Whether anything here can prove a row healthy again: its probe, an MCP server's tool list, an adapter's pairing, or (for
   // a problem that is not an outage) a sign-in's saved credential, as before. A worker with no probe, an unprobed route with
@@ -439,7 +443,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     // The account the adapter signs writes for is the one the connection records: a writes' account binding reads the same name.
     if ("state" in r && r.state === "linked" && r.account) {
       const account = r.account;
-      await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account, observedAt }));
+      await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account, observedAt, ...linkedBy(connection) }));
     }
     return r;
   };
@@ -459,10 +463,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const a = adapterPair(connection);
       if ("kind" in a) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
       // A link that held and can't be proven now reads as not working; one never made is not a failure.
-      const downgradeHeld = (problem: string) =>
+      const downgradeHeld = (problem: string, reason: Reason) =>
         d.store.tx(async (tx) => {
           const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
-          if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem, observedAt });
+          if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem, observedAt, reason });
         });
       const r = await a.pair.status(connection);
       if ("kind" in r) {
@@ -470,17 +474,17 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         if (r.code === "adapter_unreachable") return { ok: false, waiting: true, problem: `${connection}'s adapter is not answering`, fix: "wait for it to come back, or restart it" };
         if (r.code === "no_adapter") {
           const problem = `${connection}'s adapter is not placed on this install`;
-          await downgradeHeld(problem);
+          await downgradeHeld(problem, "module_down");
           return { ok: false, problem, fix: "install or enable the module that provides it" };
         }
         const problem = `${connection}'s pairing can't be verified until its adapter attests it`;
-        await downgradeHeld(problem);
+        await downgradeHeld(problem, "check_failed");
         return { ok: false, problem, fix: "pair it from its setup page" };
       }
       if (r.state === "linked" && r.account) {
         const account = r.account;
         // `at` is this check's own observation start, so its health result below is not read as older than its own attestation.
-        await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account, at: new Date(observedAt), observedAt }));
+        await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account, at: new Date(observedAt), observedAt, ...linkedBy(connection) }));
         // Attested: the connection's own health read is no longer refused, and still has to pass.
         if (c.health) {
           const h = await d.probe(connection, c.health.tool, c.health.args ?? {});
@@ -498,7 +502,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         return { ok: false, waiting: true, problem: `${connection}'s adapter is reconnecting`, fix: "wait for it to reconnect" };
       }
       const problem = r.state === "failed" && r.why ? `${connection}'s adapter is not signed in: ${r.why}` : `${connection}'s pairing can't be verified until its adapter attests it`;
-      await downgradeHeld(problem);
+      // The adapter answers and holds no link: only pairing it again helps.
+      await downgradeHeld(problem, "unauthorized");
       return { ok: false, problem, fix: "pair it from its setup page" };
     }
     if (auth.kind !== "none") {
@@ -584,7 +589,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         // The Board's polling follows a start, and tells one that failed.
         if ("state" in now && (now.state === "starting" || now.state === "start_failed")) return { starting: true };
         const r = await a.pair.start(connection, o.phone ? { phone: o.phone } : {});
-        return r.kind === "refused" ? r : { pair: r };
+        if (r.kind === "refused") return r;
+        pairing.add(connection);
+        return { pair: r };
       }
       const t = target(connection);
       if ("kind" in t) return t;
@@ -693,9 +700,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const a = adapterPair(connection);
       if ("kind" in a) return a;
       const r = await a.pair.cancel(connection);
-      if (!onDemand(connection)) return r;
+      if (!onDemand(connection)) return (pairing.delete(connection), r);
       // A link that had just landed is recorded first, and kept.
       await pairStatus(connection);
+      pairing.delete(connection);
       await dropSetup(connection);
       return "kind" in r && r.code === "adapter_unreachable" ? { ok: true } : r;
     },
