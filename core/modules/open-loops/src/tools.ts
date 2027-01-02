@@ -146,9 +146,10 @@ async function decide(input: unknown, ctx: HostApi): Promise<Dict> {
     const pendingDraft = oldDraft !== undefined || oldChasedAt !== null;
     const oldConv = str(r.conv);
     const withdrawn = a.draft_withdrawn === true;
-    // A withdrawn or replaced draft is gone: other loops that stored the same shared draft in this conversation lose it
-    // and come due; a sibling in this claim keeps its rev so this run can still decide it.
-    const clearSharedDraft = () =>
+    // A confirmed withdrawal deleted the draft, so closed siblings can settle too; a replacement draft leaves the old one
+    // sendable, so a closed sibling keeps its reference and stays due to withdraw it. An open sibling comes due either
+    // way; a sibling in this claim keeps its rev so this run can still decide it.
+    const clearSharedDraft = (confirmedGone: boolean) =>
       q(
         `update obligations
             set draft = null, chased_at = null,
@@ -159,21 +160,21 @@ async function decide(input: unknown, ctx: HostApi): Promise<Dict> {
                 claim = case when claim is not distinct from $2 then claim else null end,
                 claim_until = case when claim is not distinct from $2 then claim_until else null end
           where task_id <> $1
-            and (closed_at is null or draft is not null or chased_at is not null)
+            and ($7::boolean or closed_at is null)
             and conn is not distinct from $3 and account is not distinct from $4 and conv = $5 and draft = $6`,
-        [r.task_id, r.claim, r.conn, r.account, oldConv, oldDraft],
+        [r.task_id, r.claim, r.conn, r.account, oldConv, oldDraft, confirmedGone],
       );
     if (r.closed_at != null) {
       // Its task closed while a draft could still be pending: only confirming the withdrawal settles it, and the row stays due until then.
       if (pendingDraft && !withdrawn) throw new Refused("its task is no longer open: withdraw the earlier draft (delete it with chase_delete_with where you can, else comment on the task if it is still open or notify the owner that an orphaned draft may remain), then decide with draft_withdrawn: true");
-      if (withdrawn && oldDraft !== undefined && oldConv !== undefined) await clearSharedDraft();
+      if (withdrawn && oldDraft !== undefined && oldConv !== undefined) await clearSharedDraft(withdrawn);
       await q("update obligations set draft = null, chased_at = null, next_at = null, claim = null, claim_until = null, decision = null, read_failed = null where task_id = $1", [r.task_id]);
       return { settled: true, closed: true };
     }
     // Whatever the outcome, a loop whose conversation could not be read is decided on nothing: it comes back.
     if (r.read_failed) throw new Refused("the conversation could not be read, so nothing is decided for this loop: leave it, it is handed to you again");
-    // A withdrawn or replaced draft is gone: other loops that stored the same shared draft lose it and come due.
-    if (oldDraft !== undefined && oldConv !== undefined && (withdrawn || (a.outcome === "chased" && a.draft !== oldDraft))) await clearSharedDraft();
+    // A withdrawn draft is gone for every sibling; a replaced one only clears open siblings, which come due to re-chase.
+    if (oldDraft !== undefined && oldConv !== undefined && (withdrawn || (a.outcome === "chased" && a.draft !== oldDraft))) await clearSharedDraft(withdrawn);
     if (a.outcome === "delivered") {
       // The dispatcher closes the task by key with this note, and the task's own event settles the row; a pending draft's
       // reference is kept so the closed loop comes back to the agent for withdrawal.
