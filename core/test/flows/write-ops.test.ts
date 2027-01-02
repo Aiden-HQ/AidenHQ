@@ -2,13 +2,15 @@ import { expect, test } from "bun:test";
 import type { Executor, ToolPorts, ToolResult } from "../../src/writes/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { world } from "../fixture.ts";
+import { until } from "../until.ts";
 import { seedKernelModule } from "../../src/modhost/index.ts";
 
 // A box's write is one operation of its work item. A box that lost a reply, or a recovered execution, makes the same call again under
 // a new step key (its step names carry the box generation); it is the write already recorded, never a second send.
-const vendor: { calls: unknown[]; answer: () => Awaited<ReturnType<Executor["execute"]>> } = { calls: [], answer: () => ({ outcome: "delivered", result: { id: "m1" } }) };
+type Answer = Awaited<ReturnType<Executor["execute"]>>;
+const vendor: { calls: unknown[]; answer: () => Answer | Promise<Answer> } = { calls: [], answer: () => ({ outcome: "delivered", result: { id: "m1" } }) };
 // `route.pick`: a test's own answer by connection (a routed send's legs answer differently).
-const route: { pick?: ((c: { connection: string }) => Awaited<ReturnType<Executor["execute"]>>) | undefined } = {};
+const route: { pick?: ((c: { connection: string }) => Answer | Promise<Answer>) | undefined } = {};
 const executor: Executor = { execute: async (c) => (vendor.calls.push(c.args), route.pick ? route.pick(c) : vendor.answer()) };
 // `account.now`: the owner leg's default sign-in as the router pins it (absent: it signs nobody in).
 const account: { now?: string | null | undefined } = {};
@@ -34,7 +36,6 @@ async function rig(name: string, calls: { step: string; epoch: string; text: str
 }
 const rows = (w: Awaited<ReturnType<typeof fresh>>, task: string) => w.q("select state from core.writes where task_id = $1 order by created_at", [task]);
 
-type Answer = ReturnType<typeof vendor.answer>;
 const delivered: Answer = { outcome: "delivered", result: { id: "m1" } };
 const hello = (n: number) => ({ step: `mcp:box:${n}:r1`, epoch: `box:${n}`, text: "hello" });
 const again = (box: number, r: number) => ({ step: `mcp:box:${box}:r${r}`, epoch: `box:${box}`, text: "again" });
@@ -60,6 +61,34 @@ test.each(stories)("%s", async (title, answers, calls, expected, sent, states) =
   expect(results).toEqual(expected);
   expect(vendor.calls).toHaveLength(sent);
   expect((await rows(w, task)).map((r) => r.state)).toEqual(states);
+});
+
+test("a call asked again in the same generation while its first send never answered is not sent a second time", async () => {
+  // The kernel died (or the box gave up waiting) mid-send: the box goes on in its own generation and asks again under a new request.
+  const w = await fresh();
+  vendor.calls = [];
+  const agent = await w.agent("ops-cut");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
+  const results: ToolResult[] = [];
+  const answer = Promise.withResolvers<Answer>();
+  vendor.answer = () => (vendor.calls.length === 1 ? answer.promise : delivered);
+  const call = { connection: "chat", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: "box:1" };
+  w.bodies.set(agent, async (a) => {
+    const first = a.tool("mcp:box:1:r1", call);
+    await until("the first send to reach the vendor", async () => vendor.calls.length);
+    results.push(await a.tool("mcp:box:1:r2", call));
+    answer.resolve(delivered);
+    results.push(await first);
+    // Once the first one answered, the same call is a second one, meant.
+    results.push(await a.tool("mcp:box:1:r3", call));
+    return {};
+  });
+  const task = await w.task(agent);
+  await w.settled(task);
+  expect(results).toMatchObject([{ kind: "refused", code: "in_flight" }, { kind: "ok" }, { kind: "ok" }]);
+  expect(vendor.calls).toHaveLength(2);
+  expect(await rows(w, task)).toEqual([{ state: "delivered" }, { state: "delivered" }]);
 });
 
 test("a recovered execution of the item (its execution generation advanced) re-issuing a call is the write already made", async () => {

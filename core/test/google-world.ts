@@ -5,6 +5,7 @@ import type { AgentId } from "../src/kinds/index.ts";
 import { netPolicy } from "../src/modhost/index.ts";
 import type { ToolResult } from "../src/writes/index.ts";
 import { fakeHttp } from "./fakes/http-vendor.ts";
+import { writing } from "./fixture.ts";
 import { hostWorld } from "./modhost-world.ts";
 import { until } from "./until.ts";
 
@@ -49,7 +50,7 @@ export async function googleWorld(o: { accounts?: string[]; scopes?: string[]; b
   await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, $2, connection, tool from core.tools where workspace_id = $1 and connection = $3", [h.ws, agent, CONN]);
   const call = async (tool: string, args: unknown, as: AgentId = agent): Promise<ToolResult> => {
     let result: ToolResult | undefined;
-    h.bodies.set(as, async (a) => ((result = await a.tool(tool, { connection: CONN, tool, args })), {}));
+    h.bodies.set(as, writing(async (a) => ((result = await a.tool(tool, { connection: CONN, tool, args })), {})));
     await h.task(as);
     return until(`${tool} to answer`, async () => result, 20_000);
   };

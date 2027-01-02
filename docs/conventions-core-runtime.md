@@ -27,7 +27,8 @@ cite them) for any change under `core/` that touches them; the other areas are `
 - **[R:core.delivery-unknown]** MUST: a write is an intent row under its effect key, then one claim to `sending`, then the vendor
   call. A process that dies after the claim leaves the write `unknown` unless the executor's `status` proves the outcome;
   a claim no run will replay (any origin) is reconciled once it is older than any vendor call, and a retry that is not
-  the claim's own run leaves a recent claim alone. Nothing replays a request that may have taken effect. `unknown` is settled by
+  the claim's own run leaves a recent claim alone. Nothing replays a request that may have taken effect, and the same
+  call a box makes again while its first is still `sending` is refused (`in_flight`), never sent. `unknown` is settled by
   the owning module's proof (`hook:status`), by the owning agent (`delivered` only) citing a read-back its own run made after the
   write became unknown on the write's connection and account, one result record holding the write's own text, its target and a
   message time at or after the write, or by the owner. Checks follow the write's own backoff from `unknown_at` until proof,

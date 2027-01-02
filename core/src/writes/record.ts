@@ -556,6 +556,14 @@ export function createWrites(d: WriteDeps) {
     const seen = await tx.query("select o.write_id, o.prepared as digest from core.write_ops o where o.workspace_id = $1 and o.step_key = $2", [ws, key]);
     // A retried step is its write; a request that now prepares differently (another default account) is refused, as record() refuses it.
     if (seen.rows[0]) return seen.rows[0].digest === r.digest ? { kind: "write", id: WriteId.parse(seen.rows[0].write_id) } : refuse("conflict", "this step already recorded a different write");
+    // The same call of this generation, still `sending`: the box lost its answer (the kernel died mid-send) and asks again under a
+    // new request. It may have gone out, so it is not sent a second time.
+    const unanswered = await tx.query(
+      `select 1 from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
+       where o.workspace_id = $1 and o.item = $2 and o.epoch = $3 and o.digest = $4 and w.state = 'sending' limit 1`,
+      [ws, op.item, op.epoch, op.call],
+    );
+    if (unanswered.rowCount) return refuse("in_flight", "this same call was already made and may have gone out, so it is not sent again: read its target to see whether it landed");
     const n = z.coerce.number().parse((await tx.query("select count(*) + 1 as n from core.write_ops where workspace_id = $1 and item = $2 and epoch = $3 and digest = $4", [ws, op.item, op.epoch, op.call])).rows[0]?.n);
     const prior = await tx.query(
       `select o.write_id, w.digest, w.state from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id

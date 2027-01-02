@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { netPolicy } from "../src/modhost/index.ts";
 import type { ToolResult } from "../src/writes/index.ts";
 import { fakeHttp } from "./fakes/http-vendor.ts";
+import { writing } from "./fixture.ts";
 import { hostWorld } from "./modhost-world.ts";
 import { until } from "./until.ts";
 
@@ -41,7 +42,7 @@ export async function microsoftWorld() {
   await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, $2, connection, tool from core.tools where workspace_id = $1 and connection = $3", [h.ws, agent, CONN]);
   const call = async (tool: string, args: unknown): Promise<ToolResult> => {
     let result: ToolResult | undefined;
-    h.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: CONN, tool, args })), {}));
+    h.bodies.set(agent, writing(async (a) => ((result = await a.tool(tool, { connection: CONN, tool, args })), {})));
     await h.task(agent);
     return until(`${tool} to answer`, async () => result, 20_000);
   };
