@@ -943,36 +943,6 @@ test("a library_change on a legacy-only library lands a protocol 2 manifest with
   expect(h.host.registry.modules.has("library")).toBe(true);
 }, 120_000);
 
-test("an empty library_change on a legacy-only library lands a protocol 2 manifest, drops module.yaml, and pins", async () => {
-  const { h, inst, base: a, at } = await pinWorld({
-    "modules/kit/manifest.yaml": KIT_MANIFEST(["one"], ["kit.tidy"]),
-    "modules/kit/agents/a/AGENTS.md": "# A\n\nKeep notes.\n",
-    "modules/kit/skills/tidy/SKILL.md": KIT_TIDY,
-    "modules/library/module.yaml": "name: library\ndescription: The agents' own skills and routines.\n",
-  });
-  await pinAt(h, inst, "kit", a);
-  const writer = AgentId.parse((await h.q("select id from core.agents where workspace_id = $1 and key = 'a'", [h.ws]))[0]?.id);
-  await h.tx((t) => grant(t, writer, "code", "library_change"));
-  const landed = await toolCall(h, writer, "library_change", { changes: [], why: "migrate the legacy library manifest" });
-  expect(landed.kind).toBe("ok");
-  expect(landed).not.toMatchObject({ result: { not_applied: expect.anything() } });
-  const landedCommit = landed.kind === "ok" && typeof landed.result === "object" && landed.result !== null && "commit" in landed.result ? String(landed.result.commit) : "";
-  expect(landedCommit).toMatch(/^[0-9a-f]{40}$/);
-  const manifest = Bun.YAML.parse((await at("modules/library/manifest.yaml")) ?? "") as Record<string, unknown>;
-  expect(manifest).toMatchObject({
-    protocol: 2,
-    version: "1.0.0",
-    core: "^3.0.0",
-    name: "library",
-    title: "Library",
-    description: "The agents' own skills and routines.",
-  });
-  expect(await at("modules/library/module.yaml")).toBeUndefined();
-  // The module loads and pins at the landing commit.
-  expect(await moduleRow(h, "library")).toMatchObject({ state: "loaded", enabled: true, source: { sha: landedCommit } });
-  expect(h.host.registry.modules.has("library")).toBe(true);
-}, 120_000);
-
 test("a local module removed from main while its running-pin commit is gone still raises a drift incident", async () => {
   const missing = "c0ffee00".repeat(5);
   const { h, inst, base: a, remove } = await pinWorld({

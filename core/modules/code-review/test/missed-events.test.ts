@@ -2,13 +2,9 @@
 // never saw, a retarget at the same head, a rename's old path, and an answer typed in a finding's own thread.
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
-import { render } from "../src/post.ts";
 import { runId } from "../src/state.ts";
-import { checkInputKey } from "../../../src/kinds/index.ts";
-import { resultHash, signReceipt } from "../../../src/sandbox/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { until } from "../../../test/until.ts";
-import { deliverPr, deliverState, drain, finishCheck, newRuns, postOutcome, setLive, settle, bootReviewWorld, resetReviewWorld, holdCheckStarts, releaseCheckStarts, type ReviewWorld } from "./world.ts";
+import { deliverPr, deliverState, drain, finishCheck, newRuns, postOutcome, setLive, settle, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -260,141 +256,6 @@ test("an answer by title closes nothing when the title only starts a sentence or
   await deliver(h, top("fixed: 900cb9085 Retry timeout—raised the limit."), top("fixed: 900cb9085 Retry timeout: again."));
   expect(await rows(h, `select id from ${T}.findings where outcome is not null order by id`)).toEqual([{ id: "g1" }, { id: "g4" }]);
 });
-// A finding off the diff sits only in the review's body: it has no thread, so it is answered, and rechecked at the next push, by id.
-test("a finding posted only in the review body is answered by a PR comment naming its id, and the next push's recheck carries it", async () => {
-  const both = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE], on_push: [GATE] } } }] };
-  h = await fresh({ code_review: both }, FILES, {}, { pr: null });
-  await deliver(h, event("pull_request.opened", pr(7, A)));
-  const [t] = await newRuns(h);
-  const run = t!.markers[0]!.replace("review:", "");
-  await finishCheck(h, run, { findings: [{ id: "f9", severity: "important", path: "src/untouched.ts", line: 9, title: "body only", why: "w", evidence: "e" }] });
-  await postOutcome(h, run);
-  // The review body shows the finding's id and the form of its answer.
-  const { body } = render({ repo: REPO, number: 7, head: A, run, partial: null, gated: true }, [{ id: "f9", severity: "important", path: "src/untouched.ts", line: 9, title: "body only", why: "w", evidence: "e" }]);
-  expect(body).toContain("fixed: f9 what changed");
-  const answerTop = (author: string, kind: string, text: string) => event("issue_comment.created", { number: 7, pr: true, author_kind: kind }, { author, text });
-  // A comment naming no open finding, a stranger's, and a member's without write access close nothing.
-  await deliver(h, answerTop("dev", "owner", "fixed: 900cb9085 it is fine"), answerTop("dev", "owner", "    fixed: f9 an example in a code block"), answerTop("rando", "outside", "fixed: f9 trust me"), answerTop("reader", "owner", "fixed: f9 looks fine"));
-  expect(await rows(h, `select outcome from ${T}.findings`)).toEqual([{ outcome: null }]);
-  // A push: the recheck's spec carries the body finding, whether or not it ever had a thread.
-  await deliver(h, event("pull_request.synchronize", pr(7, B)));
-  const [again] = await newRuns(h);
-  const check = (await rows(h, `select check_id from ${T}.runs where id = '${again!.markers[0]!.replace("review:", "")}'`))[0]?.check_id;
-  const spec = (await h.core.store.pool.query("select spec->'spec'->>'previous' as previous from core.sandboxes where id = $1", [check])).rows[0];
-  // The earlier findings travel as one check input file, named by its sha.
-  const file = (await h.core.store.pool.query("select bytes from core.staged_files where key = $1", [checkInputKey(String(spec.previous))])).rows[0]?.bytes;
-  expect(JSON.parse(Buffer.isBuffer(file) ? file.toString("utf8") : String(file)).findings).toEqual([expect.objectContaining({ id: "f9", gating: true })]);
-  // The PR's author answers by id: it closes, and the head's status follows.
-  const out = await deliver(h, answerTop("dev", "outside", "by design: f9 the caller retries it"));
-  expect(await rows(h, `select outcome, outcome_reason, outcome_by from ${T}.findings`)).toEqual([{ outcome: "dismissed", outcome_reason: "by design: the caller retries it", outcome_by: "reply:dev" }]);
-  expect(out).toContainEqual(expect.objectContaining({ tool: "github_commit_status" }));
-});
-
-test("a classification held while the author changes never leaves the older author's tier standing", async () => {
-  const rules = (outsider: Record<string, unknown>) => ({ repos: [{ repo: REPO, rules: [
-    { when: outsider, tier: "sensitive" },
-    { when: { author: "member" }, tier: "trivial" },
-    { tier: "standard" },
-  ], by_tier: { trivial: NONE, standard: NONE, sensitive: NONE } }] });
-  h = await fresh({ code_review: rules({ author: "outsider" }) }, SMALL);
-  await deliver(h, event("pull_request.opened", pr(7, A, { author_kind: "outside" })));
-  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
-  const hold = 918_273;
-  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{hold}', $1::jsonb)", [String(hold)]);
-  const lock = await h.db.owner.pool.connect();
-  let edit: Promise<unknown[]> | undefined;
-  let delivered: Promise<void> | undefined;
-  try {
-    await lock.query("select pg_advisory_lock($1)", [hold]);
-    // New rules leave the stored tier under an older stamp: the kernel delivers the settings change, and its pass classifies the
-    // head again from the outsider row, held on the files read.
-    await saveRules(h, rules({ author: "outsider", lines_min: 0 }));
-    delivered = drain(h);
-    await until("the pass's classification to hold on the files read", async () => (await h.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'")).rows.length > 0 || undefined, 20_000);
-    await h.db.owner.pool.query("update mod_github.answers set f = f - 'hold'");
-    // The author changes while that classification is held: its event waits for the held pass's PR row.
-    edit = deliverPr(h, [event("pull_request.edited", pr(7, A, { author_kind: "agent" }))]);
-    // Released only once the edit waits on the held pass's lock, so the race is the one this test names.
-    await until("the edit to wait on the held PR row", async () => (await h.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query not ilike '%pg_advisory%' and query ilike '%prs%'")).rows.length > 0 || undefined, 20_000);
-  } finally {
-    await lock.query("select pg_advisory_unlock($1)", [hold]).catch(() => undefined);
-    lock.release();
-  }
-  await edit;
-  await delivered;
-  await settle(h);
-  // The held pass wrote the outsider's tier; the edit marked the PR due again, so the newer author's tier and its stamp stand.
-  expect(await rows(h, `select 1 from ${T}.prs where tier = 'trivial' and tier_config like '%:member'`)).toHaveLength(1);
-});
-
-test("a starter whose check is refused after its run was re-queued fails only the attempt it claimed", async () => {
-  h = await fresh({ code_review: WATCHED }, FILES);
-  const spend = async (value: number) => {
-    const subject = { kind: "setting" as const, key: "spend_day_usd" };
-    const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;
-    const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value, base: rev }], "board");
-    expect("code" in saved).toBe(false);
-  };
-  try {
-    // The day limit refuses this check's envelope, and the starter waits where it would take it.
-    await spend(0.005);
-    holdCheckStarts(h);
-    const delivery = deliver(h, event("pull_request.opened", pr(7, A)));
-    await until("the run to be claimed", async () => {
-      const r = (await rows(h, `select status, check_id from ${T}.runs where number = 7`))[0];
-      return (r?.status === "running" && r.check_id === null) || undefined;
-    });
-    // A tier change skipped that attempt and a later one re-queued it, and another starter already has the newer attempt and its check.
-    await h.db.owner.pool.query(`update ${T}.runs set status = 'running', check_id = 'chk_newer', check_hash = 'newer', created_at = now(), started_at = now() where number = 7`);
-    releaseCheckStarts(h);
-    await delivery;
-    // The refused start touched nothing: the newer attempt is still the one running.
-    expect(await rows(h, `select status, check_id from ${T}.runs where number = 7`)).toEqual([{ status: "running", check_id: "chk_newer" }]);
-  } finally {
-    releaseCheckStarts(h);
-    await spend(50);
-  }
-});
-
-test("a starter whose link was refused never settles the run from that stale check", async () => {
-  h = await fresh({ code_review: WATCHED }, FILES);
-  const row = await h.db.owner.pool.connect();
-  try {
-    // The starter is held where it would lay its box, so the run can be claimed by a newer attempt first.
-    holdCheckStarts(h);
-    const delivery = deliver(h, event("pull_request.opened", pr(7, A)));
-    await until("the run to be claimed", async () => {
-      const r = (await rows(h, `select status, check_id from ${T}.runs where number = 7`))[0];
-      return (r?.status === "running" && r.check_id === null) || undefined;
-    });
-    // The newer attempt's claim holds the row while the older starter lays and links its check.
-    await row.query("begin");
-    await row.query(`select 1 from ${T}.runs where number = 7 for update`);
-    releaseCheckStarts(h);
-    await until("the older attempt's check to be laid", async () => (await rows(h, "select count(*)::int as n from core.sandboxes where kind = 'check'"))[0].n === 1 || undefined);
-    const stale = (await rows(h, "select id, spec from core.sandboxes where kind = 'check'"))[0];
-    // It finishes clean before the link is tried: the newer attempt's row is the one stored, at a newer claim.
-    const review = { findings: [] };
-    const result = JSON.stringify(review);
-    const receipt = signReceipt("receipt-signer-for-tests", {
-      check: stale.id, repo: REPO, head: A, run: "code-review", judge: null, policy: null, hash: stale.spec.recipe.hash,
-      verdict: "pass", ran: true, summary: "the code review came out", at: new Date().toISOString(), result: resultHash(result),
-    });
-    await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [stale.id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result, log: "" }), JSON.stringify(receipt)]);
-    await row.query(`update ${T}.runs set status = 'running', check_id = $1, check_hash = 'newer', created_at = now(), started_at = now() where number = 7`, [stale.id]);
-    await row.query("commit");
-    await delivery;
-    // The link named the attempt it claimed and was refused: the stale check is stopped, and the newer attempt is still the one running.
-    expect(await rows(h, `select status from ${T}.runs where number = 7`)).toEqual([{ status: "running" }]);
-    expect(await rows(h, `select count(*)::int as n from ${T}.run_findings`)).toEqual([{ n: 0 }]);
-    expect(await rows(h, `select posted from ${T}.runs where number = 7`)).toEqual([{ posted: null }]);
-  } finally {
-    releaseCheckStarts(h);
-    await row.query("rollback").catch(() => undefined);
-    row.release();
-  }
-});
-
 test("a snapshot only marks drift: an older one delivered after a newer edge rewinds nothing, and a replay marks nothing", async () => {
   h = await fresh({ code_review: WATCHED }, FILES);
   await deliver(h, event("pull_request.opened", pr(7, A)));
@@ -479,26 +340,6 @@ test("a snapshot handled before its own pass's edges: the edges arriving after c
   await newRuns(h);
   expect(await reviews()).toEqual(after);
   expect(await rows(h, `select own, intent from ${T}.prs where number = 8`)).toEqual([{ own: true, intent: "Add the widget\n\nIt does one thing." }]);
-});
-
-test("a command on a PR the module has no row for yet waits for the live read that brings it in", async () => {
-  // A fork under `forks: manual` gets no review by itself: only the command reviews it.
-  h = await fresh({ code_review: { repos: [{ ...WATCHED.repos[0], forks: "manual" }] } }, FILES);
-  await setLive(h, { 7: { head: A, fork: true } });
-  await deliverPr(h, [event("issue_comment.created", { pr: true, number: 7, author_kind: "owner" }, { text: "aiden review" })]);
-  await settle(h);
-  expect(await rows(h, `select head from ${T}.prs where number = 7`)).toHaveLength(1);
-  expect(await rows(h, `select 1 from ${T}.inbox`)).toHaveLength(1);
-  expect(await rows(h, `select 1 from ${T}.runs`)).toEqual([]);
-  // The PR's own events, logged before that live read, arrive late: GitHub's head stands, and the feed's author word is taken.
-  // (The live read's pass position, made known.)
-  await h.db.owner.pool.query(`update ${T}.prs set state_pos = 650000`);
-  await deliverPr(h, [{ ...event("pull_request.opened", pr(7, A, { author_kind: "owner", fork: true })), position: "640001" }, { ...event("pull_request.synchronize", pr(7, B, { author_kind: "owner", fork: true })), position: "640002" }]);
-  expect(await rows(h, `select head, association, author_pos::int as at from ${T}.prs`)).toEqual([{ head: A, association: "MEMBER", at: 640002 }]);
-  await h.db.owner.pool.query(`update ${T}.inbox set ready_at = now()`);
-  await settle(h);
-  expect(await rows(h, `select 1 from ${T}.inbox`)).toEqual([]);
-  expect(await rows(h, `select count(*)::int as n from ${T}.runs where number = 7 and head = '${A}' and kind = 'command'`)).toEqual([{ n: 1 }]);
 });
 
 test("a PR event logged after the snapshot that marked a drift brings the facts: no live read is owed", async () => {

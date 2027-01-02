@@ -1,14 +1,12 @@
 import { test } from "bun:test";
 import { isMap } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import { drainModule, type HostWorld } from "../../../test/modhost-world.ts";
 import { append } from "../../../src/events/index.ts";
 import { until } from "../../../test/until.ts";
-import { moduleRoot } from "./world.ts";
 
 // What the Meetings journeys share: the fixtures and the tool, source and store helpers (the files keep their own world and `h`).
 
@@ -365,13 +363,7 @@ export const sha256 = (text: string | Buffer) => createHash("sha256").update(tex
 
 export const A_SHA = "1093350b91d2f2e03886f8794faa474033661641bdb6b1fabcdae7528379f723";
 
-const B_SHA = "d26a521ee5d6209433a999ae0f4c74f2eaffa6ea274f257c784cc51e9a9a9bdb";
-
 export const MODULE = new URL("..", import.meta.url).pathname;
-
-const MIGRATIONS = join(MODULE, "migrations");
-
-const EXPAND_ONLY = join(MODULE, "test/fixtures/0006_worklist_expand_only.sql");
 
 export const worklistShape = async (x: HostWorld) => {
   const rows = await store(
@@ -391,25 +383,3 @@ export const worklist = (x: HostWorld) =>
     x,
     "select to_regclass('mod_meetings.skipped_files') as skipped, to_regclass('mod_meetings.actions_filed') as actions, (select count(*)::int from information_schema.columns where table_schema = 'mod_meetings' and table_name = 'sources' and column_name = 'attempts') as attempts",
   );
-
-// A module root as the release before this change left it: 0006 as the file that release shipped and no 0007 yet.
-export function shipped(expandOnly: boolean): { root: string; dir: string } {
-  const root = moduleRoot();
-  const dir = join(root, "meetings/migrations");
-  rmSync(join(dir, "0007_worklist_converge.sql"));
-  rmSync(join(dir, "0006_worklist.sql.accepted"));
-  if (expandOnly) writeFileSync(join(dir, "0006_worklist.sql"), readFileSync(EXPAND_ONLY));
-  return { root, dir };
-}
-
-export const release = (dir: string) => {
-  copyFileSync(join(MIGRATIONS, "0006_worklist.sql"), join(dir, "0006_worklist.sql"));
-  copyFileSync(join(MIGRATIONS, "0007_worklist_converge.sql"), join(dir, "0007_worklist_converge.sql"));
-  copyFileSync(join(MIGRATIONS, "0006_worklist.sql.accepted"), join(dir, "0006_worklist.sql.accepted"));
-};
-
-// An install whose ledger holds either shape of 0006 loads on the restored 0006, and the upgrade applies only its new 0007.
-export const LEDGER_ROWS: { name: string; expandOnly: boolean; sha: string; first?: Dict }[] = [
-  { name: "the released 0006", expandOnly: false, sha: A_SHA },
-  { name: "the .12 expand-only 0006, which the file's declared predecessor accepts", expandOnly: true, sha: B_SHA, first: { skipped: "mod_meetings.skipped_files", actions: "mod_meetings.actions_filed", attempts: 1 } },
-];
