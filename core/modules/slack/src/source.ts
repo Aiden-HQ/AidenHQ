@@ -565,7 +565,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     if (keep && conversationKind(type) === "channel" && route.size === undefined) route.size = (await channelSizeOf(askAs, paired, channel, now)).size;
     const staged = keep && objs(m.files).length ? await env.stage(m, channel, ts, { skip: (file) => stagedFiles.get(file) === revision, revision }) : undefined;
     for (const f of staged ? [...staged.staged, ...staged.omitted] : []) rememberFile(f.key, revision);
-    const read = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread, ...(staged ? { media: staged } : {}) }), channel, ts, owner) : null;
+    const read = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread, ...(staged ? { media: staged } : {}) }), channel, ts, owner) : w.tombstone ? messageEvent(m, channel, type, undefined, { team }) : null;
     const facts = read?.event.addressing;
     const mapped = read && facts && ownerBefore && facts.owner_in_thread === false ? { ...read, event: { ...read.event, addressing: { ...facts, owner_in_thread: true } } } : read;
     // An edited message is news at its edit's time, not at the original post's (a poll past `live_since` must announce the edit).

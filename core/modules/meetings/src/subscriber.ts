@@ -5,7 +5,8 @@
 // claim expires and the rows come due again. Each event's row changes and effects commit under its position, so a retried
 // batch replays the first answer instead of acting on rows already claimed or backed off. Each unit is bounded by the call's
 // deadline: a cut commits only the units that finished, returns their effects plus a continuation, and leaves the rest due.
-import { dateIn, deliverBatch, EVENT_BUDGET_MS, isMap, isPassCut, PassCut, passRead, passRoom, RetryAt, type HostApi } from "@aidenhq/core-sdk";
+import { dateIn, deliverBatch, EVENT_BUDGET_MS, isMap, isPassCut, passRead, passRoom, RetryAt, type HostApi } from "@aidenhq/core-sdk";
+import { passTx as boundedTx } from "@aidenhq/core-sdk/official";
 import { onCall } from "./call.ts";
 import { inline, type Action } from "./extraction.ts";
 import { words } from "./text.ts";
@@ -40,33 +41,8 @@ const receiptKey = (position: string) => `own|${position}`;
 const stageKey = (position: string) => `own|${position}|staged`;
 const claimPrefix = (position: string) => `own|${position}|`;
 
-/** A transaction in the work pass: its body commits only when it finishes with room left. If the room runs out while a read is
- *  in flight, the pass stops waiting and the transaction rolls back rather than committing work the pass gave up on. */
-async function passTx<T>(ctx: HostApi, what: string, run: (q: Query) => Promise<T>, o: { reserve?: number } = {}): Promise<T> {
-  const room = ctx.call.deadline() - Date.now() - (o.reserve ?? 3_000);
-  if (room <= 0) throw new PassCut(what);
-  let cut = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const tx = ctx.db.tx(async ({ query }) => {
-    const out = await run(query);
-    if (cut) throw new PassCut(what);
-    return out;
-  });
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      cut = true;
-      reject(new PassCut(what));
-    }, room);
-  });
-  try {
-    return await Promise.race([tx, timeout]);
-  } catch (err) {
-    if (isPassCut(err)) void tx.catch(() => undefined);
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-}
+/** The SDK's bounded transaction, with 3 s of the call kept after it. */
+const passTx: typeof boundedTx = (ctx, what, run, o) => boundedTx(ctx, what, run, { reserve: 3_000, ...o });
 
 /** Effects a completed unit commits are staged with its rows; the final write adds the continuation and moves them to the
  *  event's complete receipt, so a pass cut or redelivered half-way resumes rather than replaying a partial answer. */

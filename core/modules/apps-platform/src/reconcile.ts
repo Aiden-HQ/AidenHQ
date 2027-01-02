@@ -1,7 +1,8 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isPassCut, passRead, z } from "@aidenhq/core-sdk";
+import { passTx } from "@aidenhq/core-sdk/official";
 import { CLAIM_STALE_S } from "./incidents.ts";
-import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
+import { inPass, WRITE_RESERVE_MS } from "./pass.ts";
 import { due, type DueEffect } from "./util.ts";
 
 // The reconcile pass: an app deploys itself when its branch moves, and once it is

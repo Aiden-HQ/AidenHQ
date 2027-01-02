@@ -1,7 +1,8 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isPassCut, passRead, z } from "@aidenhq/core-sdk";
+import { passTx } from "@aidenhq/core-sdk/official";
 import { endDeployWait } from "./deploy.ts";
-import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
+import { inPass, WRITE_RESERVE_MS } from "./pass.ts";
 
 // Deploys waiting on a build (deploy.ts): an ask whose build outlasted its call is handed to the kernel, which files it again
 // once built. The kernel's watch lives in memory, so each minute's tick re-arms every

@@ -1,7 +1,7 @@
 import { backoff, isPassCut, passRead, passRoom, readTool, z, type HostApi } from "@aidenhq/core-sdk";
+import { passTx } from "@aidenhq/core-sdk/official";
 import { DEFAULT_CHURN_EXCLUDE, WINDOW_DAYS, churnStep, diffOf, parseDiff, type ChurnCell, type ChurnFiles, type ChurnStep, type PrFile } from "./churn.ts";
 import { splitRepo, type GitHub } from "./client.ts";
-import { passTx } from "./pass.ts";
 import { read, type Read } from "./tool.ts";
 
 // The churn pass (docs/design/flow.md). The change feed's merge events (and the code host's own merge) only queue the PR here

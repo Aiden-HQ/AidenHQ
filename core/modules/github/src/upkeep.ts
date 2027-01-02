@@ -1,11 +1,11 @@
 import { isPassCut, PASS_RESERVE_MS, passRead, passRoom, readTool, RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
-import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
+import { noInstanceDetails, passTx, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
 import { errorDetail, HttpError, Refused, request, SHA, splitRepo, writtenBy, type GitHub } from "./client.ts";
 import { parse } from "./json.ts";
 import { publishable } from "./codehost.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
-import { passTx, stashEffects } from "./pass.ts";
+import { stashEffects } from "./pass.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 // A PR's upkeep writes, made by a module's own code (Ship) as well as by agents. The destructive ones are gated

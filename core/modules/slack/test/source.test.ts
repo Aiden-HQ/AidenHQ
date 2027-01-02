@@ -404,6 +404,11 @@ test("the weekly scope tombstones what Slack no longer returns, and only after r
   // 1701000299 is in no read; 1701000333 belongs to a thread this read never named, so it is left alone.
   expect(last.page.items.filter((i) => i.tombstone).map((i) => i.row?.ts)).toEqual(["1701000299.000100"]);
   expect(last.page.state?.del).toContain("live.seen");
+  // A deleted thread parent the live feed missed is still listed, as a tombstone: the ordinary poll retires it the same way.
+  const tape = tapeEnv();
+  const parent = { type: "message", subtype: "tombstone", text: "This message was deleted.", user: "USLACKBOT", ts: "1701000300.000100", thread_ts: "1701000300.000100" };
+  const polled = await walk({ ...tape, api: async (method, params) => (method === "conversations.history" ? { ok: true, messages: [parent] } : tape.api(method, params)) }, "D1");
+  expect(polled.items.filter((i) => i.events || i.tombstone)).toMatchObject([{ tombstone: true, row: { ts: parent.ts, deleted: true, text: null }, requiredBy: ["intake"], events: [{ id: `D1:${parent.ts}:deleted`, deleted: true }] }]);
   // A tombstone is the message's last revision for Intake, and tagged as the row it retires.
   expect(last.page.items.find((i) => i.tombstone)).toMatchObject({ requiredBy: ["intake"], events: [{ ns: "T1", id: "D1:1701000299.000100:deleted", deleted: true }] });
   // The weekly pass announces nothing else: what a poll missed is the ordinary walk's.

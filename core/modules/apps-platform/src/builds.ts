@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isPassCut, passRead, z, isMap } from "@aidenhq/core-sdk";
-import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
+import { passTx } from "@aidenhq/core-sdk/official";
+import { inPass, WRITE_RESERVE_MS } from "./pass.ts";
 import { Refused, due, parse, who, type DueEffect } from "./util.ts";
 
 // The build record: one row per app (or new teammate) being built or changed, the Studio's single source of stages. The App
