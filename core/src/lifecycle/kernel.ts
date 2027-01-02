@@ -158,15 +158,11 @@ async function settleCheckpoint(writes: Pick<Writes, "releaseParked">, creds: Pi
   if (restamped) kernelLog("error", "kernel", `restamped ${restamped} saved sign-ins in today's shape`);
 }
 
-/** OpenRouter's own answer to a key: only a rejection (401 or 403) refuses it; an unreachable service passes, so an offline install can finish. */
-async function openRouterAccepts(key: string): Promise<boolean> {
-  try {
-    const r = await fetch("https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) });
-    return r.status !== 401 && r.status !== 403;
-  } catch {
-    return true;
-  }
-}
+/** OpenRouter's own answer to a key, which costs nothing: its status, undefined when it gave none. */
+const openRouterKeyStatus = (key: string): Promise<number | undefined> =>
+  fetch("https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) }).then((r) => r.status, () => undefined);
+/** Only a rejection (401 or 403) refuses a key; an unreachable service passes, so an offline install can finish. */
+const openRouterAccepts = async (key: string): Promise<boolean> => ![401, 403].includes((await openRouterKeyStatus(key)) ?? 0);
 
 /** Boot stages in order, each with the time since the one before; the first is the process start to `runKernel`. */
 export function bootStages(now: () => number = performance.now.bind(performance), sinceStart = () => process.uptime() * 1000) {
@@ -215,7 +211,7 @@ export async function runKernel(env: Env): Promise<void> {
   const lifecycle = createLifecycle(lcStore, release);
 
   const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
-  const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""), now: Date.now });
+  const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""), now: Date.now, held: () => !lifecycle.isOpen() });
   // Claude on the owner's plan runs in the launcher's claude box, so it is offered only where the launcher runs computers.
   const launcherUrl = env.AIDENHQ_LAUNCHER_URL;
   const launcherKey = env.AIDENHQ_LAUNCHER_KEY_FILE;
@@ -253,7 +249,7 @@ export async function runKernel(env: Env): Promise<void> {
       log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""),
       // A new or removed login: the warm process started on the old one goes.
       ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
-      ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
+      ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })), accepts: async (key) => (await openRouterKeyStatus(key)) === 200 } } } : {}),
     }));
   // The agents org, the instance repo and the product repo are the owner's settings (the github module's `github_fleet_org` and
   // `github_product_repo`, the core's `instance_repo`), read live like every setting.
@@ -538,11 +534,13 @@ export async function runKernel(env: Env): Promise<void> {
       // Its probes run beside the pass, a few at a time with a deadline each: one slow vendor never holds the sign-in and
       // refused-module work of the next minute, nor another vendor's recovery.
       const rechecking = singleFlight((skip: Set<string>) => host.signin.recheckProblems({ skip }));
+      const providerCheck = singleFlight(() => provider(core.store).recheck(ws, chosen().provider, Date.now()));
       const checks = singleFlight(async () => {
         const checked = new Set<string>();
         if (outages.length || retryAll) await resume(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a saved sign-in failed", err));
         await host.signin.attestAdapters({ checked }).catch((err: unknown) => kernelLog("error", "kernel", "asking the adapters whether they are signed in failed", err));
         void rechecking.run(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a connection's problem failed", err));
+        void providerCheck.run().catch((err: unknown) => kernelLog("error", "kernel", "re-checking the model provider's sign-in failed", err));
         // A vendor that has not answered for a day reaches the owner, once per outage.
         await host.signin.reportOutages({ now: Date.now() }).catch((err: unknown) => kernelLog("error", "kernel", "telling the owner of a vendor outage failed", err));
         // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.

@@ -53,15 +53,15 @@ const kindOf = async (m: Models, r: TurnRequest, x: ReturnType<typeof ports>["x"
   }
 };
 
-function world(o: { active?: string; token?: () => unknown; expiresAt?: number; box?: ReturnType<typeof fakeBox> } = {}) {
+function world(o: { held?: () => boolean; tokenFails?: { status: number; body: unknown }; active?: string; token?: () => unknown; expiresAt?: number; box?: ReturnType<typeof fakeBox> } = {}) {
   const or = fakeServer({ models: { data: [listed("~deepseek/deepseek-flash-latest"), listed("~openai/gpt-luna-latest"), listed("amazon/ergo-1.0"), listed("~z-ai/glm-flash-latest")] } });
-  const codex = fakeServer({ prefix: "/backend-api/codex", models: { models: [{ slug: "gpt-6-luna", priority: 1 }, { slug: "gpt-6.2-sol", priority: 2 }] }, ...(o.token ? { token: o.token } : {}) });
+  const codex = fakeServer({ prefix: "/backend-api/codex", models: { models: [{ slug: "gpt-6-luna", priority: 1 }, { slug: "gpt-6.2-sol", priority: 2 }] }, ...(o.token ? { token: o.token } : {}), ...(o.tokenFails ? { tokenFails: o.tokenFails } : {}) });
   const store = vault({ chatgpt_tokens: tokens({ account: "acct-1", sub: "user-1", expiresAt: o.expiresAt ?? Date.now() + 3_600_000 }) });
   let active = o.active;
   const box = o.box ?? fakeBox([]);
   const providers: Provider[] = [
     createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }),
-    createChatGPT({ store, log: () => undefined, now: Date.now, apiBase: codex.url, issuer: codex.url }),
+    createChatGPT({ store, log: () => undefined, now: Date.now, apiBase: codex.url, issuer: codex.url, ...(o.held ? { held: o.held } : {}) }),
     createClaude({ spawn: box.spawn, log: () => undefined, now: Date.now }),
   ];
   const models = createModels({ providers, active: () => (active ? { provider: active } : undefined), log: () => undefined });
@@ -122,6 +122,19 @@ describe("models: ChatGPT and Claude providers", () => {
     expect(w.store.v.get("chatgpt_tokens")).toContain('"account_id":"acct-1"');
     expect(w.codex.requests.filter((r) => r.path === "/responses")).toHaveLength(0);
     expect(p.log).toEqual(["release"]);
+  });
+
+  test("an update not opened yet, or a 403 that names no error, never spends or ends the ChatGPT login", async () => {
+    let held = true;
+    const w = world({ active: "chatgpt", expiresAt: Date.now() - 1000, held: () => held, tokenFails: { status: 403, body: "<html>blocked</html>" } });
+    const saved = w.store.v.get("chatgpt_tokens");
+    const refreshes = () => w.codex.requests.filter((r) => r.path === "/oauth/token").length;
+    expect(await kindOf(w.models, req("gpt-6-luna", ""), ports().x)).toBe("transient");
+    expect(refreshes()).toBe(0);
+    held = false;
+    expect(await kindOf(w.models, req("gpt-6-luna", ""), ports().x)).toBe("transient");
+    expect(refreshes()).toBeGreaterThan(0);
+    expect(w.store.v.get("chatgpt_tokens")).toBe(saved);
   });
 
   test("Claude provider maps the box stream", async () => {

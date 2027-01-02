@@ -14,6 +14,8 @@ import { transportStatus, type ResolvedConnection } from "./connection.ts";
 export type Status = "connected" | "needs_connect" | "problem" | "disabled";
 /** The problem a module's connections carry while its worker keeps hanging. */
 export const HANGING_PROBLEM = "keeps hanging";
+/** What the problem of a refused module's connections starts with. */
+export const REFUSED_PROBLEM = "module refused: ";
 // `key`: a need's own name (`reportNeed`), so raising and clearing it touches only its line.
 const StatusLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional(), key: z.string().optional() });
 /** One saved account as a connection's status lists it: `core.connection_account_list` derives it from the account rows. */
@@ -136,9 +138,9 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   return { changed };
 }
 
-/** Every connection of one module reports the same status (a refused or hanging module). All its rows are locked before the first event, so a single report racing it never waits on the event head while holding one. */
+/** A refused module's connections report its problem; one that needs connecting keeps that state, which the refusal says nothing of. All its rows are locked before the first event, so a single report racing it never waits on the event head while holding one. */
 export async function reportModuleStatus(tx: Tx, ws: WorkspaceId, module: string, s: StatusReport): Promise<void> {
-  const { rows } = await tx.query(`select name from core.connections where workspace_id = $1 and module = $2 order by name collate "C" for update`, [ws, module]);
+  const { rows } = await tx.query(`select name from core.connections where workspace_id = $1 and module = $2 and status <> 'needs_connect' order by name collate "C" for update`, [ws, module]);
   for (const r of rows) await reportStatus(tx, ws, z.string().parse(r.name), s);
 }
 

@@ -30,10 +30,11 @@ export class SignInUnavailable extends SignInError {
     if (o.rotated) this.rotated = o.rotated;
   }
 }
-// The OAuth error codes that say the grant itself is dead (RFC 6749 5.2); `APP_CODES` say the sign-in app is refused, so a
-// plain reconnect with the same app would not help. Any other refusal of a refresh may pass.
-const REFUSED_CODES = new Set(["invalid_grant", "invalid_client", "unauthorized_client"]);
-export const APP_CODES = new Set(["invalid_client", "unauthorized_client"]);
+// The codes that say the sign-in app is refused, so a plain reconnect with the same app would not help, then those that say the
+// grant itself is dead: RFC 6749 5.2's, and the names Slack (`invalid_client_id`, `bad_client_secret`, `invalid_refresh_token`) and
+// GitHub (`incorrect_client_credentials`, `bad_refresh_token`) document instead. Any other refusal of a refresh may pass.
+export const APP_CODES = new Set(["invalid_client", "unauthorized_client", "invalid_client_id", "bad_client_secret", "incorrect_client_credentials"]);
+const REFUSED_CODES = new Set([...APP_CODES, "invalid_grant", "invalid_refresh_token", "bad_refresh_token"]);
 
 const TIMEOUT_MS = 15_000;
 const MAX_BYTES = 1024 * 1024;
