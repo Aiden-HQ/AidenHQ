@@ -15,16 +15,16 @@ import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, sh
 import { isTeammate } from "./kernel-agents";
 import { answerTask, StaleAnswer, tasksApi } from "./kernel-tasks";
 import { STANDING_CHAT, chatApi, sendRequests, streamPath, type RosterAgent, type Thread } from "./kernel-chat";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { Markdown } from "./markdown";
 import { QUERIES, threadQuery } from "./queries";
 import { load as readNow, useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
-import { Composer, UnconfirmedSend, jobOf, type Mate } from "./Composer";
-import { carryDraft, carryDraftFiles, dropDraft, dropDraftFile } from "./drafts";
+import { Composer, jobOf, type Mate } from "./Composer";
+import { carryDraft, dropDraft, savedDraftFiles, saveDraftFiles } from "./drafts";
 import { Face, Tag, faceProps } from "./ui";
 import type { MenuItem } from "./ui/Menu";
-import { clockTime as clock, elapsed, fileSize, stamp, useMobile, errText, frameOf } from "./util";
+import { clockTime as clock, elapsed, fileSize, stamp, useMobile, errText, frameOf, MAX_MESSAGE_BYTES, MAX_MESSAGE_FILES } from "./util";
 import { toast } from "./toast";
 import { go } from "./route";
 
@@ -61,12 +61,11 @@ export type Opening = { greeting: React.ReactNode; starters: string[]; needsMode
 /** What a conversation shows by where it sits: Ask Aiden's sheet has no face or attempts strip. */
 const SHOWS = { page: { face: true, attempts: true }, sheet: { face: false, attempts: false } } as const;
 
-/** A message as it is sent: shown at once, then "Not sent" with Retry when the kernel refused it. `attached` counts the
- * files the kernel already took, so a retry never uploads one twice; `landed` says the words themselves are in the chat. */
-export type Pending = { id: number; text: string; files: File[]; attached: number; landed?: boolean; task?: string; state: "sending" | "failed" | "unconfirmed"; error?: string };
+/** A message as it is sent: shown at once, then "Not sent" with Retry when the kernel refused it. */
+export type Pending = { id: number; text: string; files: File[]; state: "sending" | "failed" | "unconfirmed"; error?: string };
 
 /** The message a chat-creating send shows until its thread arrives; `Conversation` draws its own sends with the same classes. */
-export function PendingBubble({ text, files, state, error, failedLabel = "Not sent", retry }: { text: string; files: string[]; state: "sending" | "failed" | "unconfirmed"; error?: string; failedLabel?: string; retry?: () => void }) {
+export function PendingBubble({ text, files, state, error, retry }: { text: string; files: string[]; state: "sending" | "failed" | "unconfirmed"; error?: string; retry?: () => void }) {
   return (
     <div className={`msg owner pending ${state}`}>
       <div className="bubble">{text || files.join(", ")}</div>
@@ -75,7 +74,7 @@ export function PendingBubble({ text, files, state, error, failedLabel = "Not se
           <span className="bad">Couldn't confirm{error ? `: ${error}` : ""}</span>
         ) : state === "failed" ? (
           <>
-            <span className="bad">{failedLabel}{error ? `: ${error}` : ""}</span> ·{" "}
+            <span className="bad">Not sent{error ? `: ${error}` : ""}</span> ·{" "}
             {retry && (
               <button className="link-btn" onClick={retry}>
                 Retry
@@ -379,104 +378,75 @@ export function FirstMessage({ agent, mates, intercept, autoFocus, seed, onSeede
     here.current = true;
     return () => void (here.current = false);
   }, []);
-  // The chat the words made when an attachment after it failed: the composer keeps the file and the error, and this offers
-  // a way into the chat instead of leaving the owner on a composer whose chat already exists.
-  const [unattached, setUnattachedState] = useState<string | null>(null);
-  const unattachedTask = useRef<string | null>(null);
-  const setUnattached = (t: string | null) => (unattachedTask.current = t, setUnattachedState(t));
   // The message on its way, shown before the kernel answers: a failure keeps it here as "Not sent" with Retry.
   const [pending, setPending] = useState<Pending | null>(null);
-  // A retry has no composer send to carry its note, so it says here when the answer can't be confirmed.
-  const [notice, setNotice] = useState("");
+  // A File object is one attachment: a retry of the same files keeps its request id, while selecting or replacing a file
+  // gets a new one even when its name, type, size and time match.
+  const fileIds = useRef(new WeakMap<File, number>());
+  const fileN = useRef(0);
+  const fileId = (f: File) => {
+    let id = fileIds.current.get(f);
+    if (id === undefined) fileIds.current.set(f, (id = ++fileN.current));
+    return id;
+  };
   // Before paint, so a box that grows on a send grows with the bubble.
-  const holds = !!(pending || unattached);
+  const holds = !!pending;
   useLayoutEffect(() => onPending?.(holds), [holds]);
   // Retry sits outside the composer's own busy state, so both share this guard: one send is on its way at a time.
   const inflight = useRef(false);
-  const send = async (text: string, files: File[], attached = 0, resume?: string, retried = false) => {
+  const send = async (text: string, files: File[], retried = false) => {
     if (!text.trim() && !files.length) return;
     if (inflight.current) throw new Error("Wait for the message already on its way.");
+    if (files.length > MAX_MESSAGE_FILES || files.reduce((n, f) => n + f.size, 0) > MAX_MESSAGE_BYTES) {
+      throw new Error(`A first message takes at most ${MAX_MESSAGE_FILES} files and ${MAX_MESSAGE_BYTES >> 20} MB in all.`);
+    }
     inflight.current = true;
-    const p: Pending = { id: Date.now() + Math.random(), text, files, attached, landed: !!resume, task: resume, state: "sending" };
-    let task: string | null = resume ?? null;
-    let landed = !!resume;
-    const existing = resume ? null : unattachedTask.current;
+    const p: Pending = { id: Date.now() + Math.random(), text, files, state: "sending" };
     try {
-      if (!resume && intercept && (await intercept(text, files))) return;
+      if (intercept && (await intercept(text, files))) return;
       const body = text.trim() || filesOnly(files.length);
       setPending(p);
-      setNotice("");
-      setUnattached(null);
-      // The chat the words already made when a file after them failed: what is sent now goes into it, never into a second chat.
-      if (existing) {
-        task = existing;
-        landed = true;
-        if (text.trim()) await tasksApi.comment(task, text.trim(), { request: requests.current.idFor(body) });
-        dropDraft(draftKey, text);
-        setAccepted({ text, n: ++acceptedN.current });
-      } else if (!resume) {
-        const request = requests.current.idFor(body);
-        const r = await chatApi.start(agent.key, body, request);
-        // The kernel has the words: they are not an unsent draft any more, even if a file after them fails.
-        dropDraft(draftKey, text);
-        dropDraft(`draft:${r.task}`, text);
-        setAccepted({ text, n: ++acceptedN.current });
-        task = r.task;
-        landed = true;
-        setPending((now) => (now?.id === p.id ? { ...now, landed, task: r.task } : now));
-      }
-      // A retry of a message already in the chat skips its POST: only the files the kernel has not taken are sent, so one
-      // that landed is never uploaded twice.
-      const target = task;
-      if (!target) throw new Error("The chat was not created.");
+      // The words and files together are the attempt: any edit gets a new request id, and only a retry of the same send reuses it.
+      const request = requests.current.idFor(JSON.stringify([body, files.map(fileId)]));
+      // The files go with the chat POST, so they exist before the first comment starts its run; a retry resends the same
+      // request id, and the kernel returns the chat, message and files it already made.
+      const r = await chatApi.start(agent.key, body, request, files);
+      requests.current.landed();
+      // The kernel has the words and files: they are not an unsent draft any more.
+      dropDraft(draftKey, text);
+      dropDraft(`draft:${r.task}`, text);
+      setAccepted({ text, n: ++acceptedN.current });
+      // Remove the files this send took from the new-chat draft; any added after a failure move with its newer words.
+      const current = savedDraftFiles(draftKey);
+      const sent = new Set(files);
+      const kept = current.filter((f) => !sent.has(f));
+      if (here.current && retried) {
+        saveDraftFiles(draftKey, []);
+        if (kept.length) saveDraftFiles(`draft:${r.task}`, [...savedDraftFiles(`draft:${r.task}`), ...kept]);
+      } else if (kept.length !== current.length) saveDraftFiles(draftKey, kept);
       // Words typed after a failure belong to the chat a Retry opens. A first send's composer is read-only, so words under
       // this key then are another tab's and stay.
-      if (here.current && (retried || existing)) carryDraft(draftKey, `draft:${target}`, text);
-      let done = attached;
-      for (const f of files.slice(attached)) {
-        await chatApi.attach(target, f);
-        done += 1;
-        setPending((now) => (now?.id === p.id ? { ...now, attached: done } : now));
-      }
-      requests.current.landed();
+      if (here.current && retried) carryDraft(draftKey, `draft:${r.task}`, text);
       // Read first, so the chat opens on its message: a loading skeleton would take the composer and the cursor away.
       // ignore: the chat reads itself again, and says so, when it opens
-      if (here.current) await readNow(threadQuery(target)).catch(() => {});
-      if (here.current) started(target);
+      if (here.current) await readNow(threadQuery(r.task)).catch(() => {});
+      if (here.current) started(r.task);
     } catch (e) {
-      // An upload that got no answer may have landed: keep the words with the composer rather than offering a Retry that
-      // could attach the same file twice. The words themselves are idempotent, so a failed send is safe to retry.
-      if (landed && (!(e instanceof HttpStatusError) || !e.refused) && !(e instanceof SignInRequired)) {
-        setPending((now) => (now?.id === p.id ? null : now));
-        if (task) setUnattached(task);
-        throw new UnconfirmedSend("Couldn't confirm a file reached Aiden; check the chat before sending again.");
-      }
       setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: errText(e) } : now));
-      // The words went through, so the chat exists: keep its composer for the failed file, but let the owner into it.
-      if (task) setUnattached(task);
       throw e;
     } finally {
       inflight.current = false;
     }
   };
-  const retry = (p: Pending) => {
-    setNotice("");
-    void send(p.text, p.files, p.attached, p.task, true).catch((e: Error) => {
-      if (e instanceof UnconfirmedSend) setNotice(e.message);
-    });
-  };
+  const retry = (p: Pending) => void send(p.text, p.files, true).catch(() => {});
   return (
     <>
       <div className="conv-scroll">
         <div className="conv-inner">
           <div className="conv-empty muted">{opening?.greeting ?? empty ?? `A new chat with ${agent.name}.`}</div>
-          {pending && <PendingBubble text={pending.text} files={pending.files.map((f) => f.name)} state={pending.state} error={pending.error} failedLabel={pending.landed ? "Attachment not sent" : undefined} retry={() => retry(pending)} />}
+          {pending && <PendingBubble text={pending.text} files={pending.files.map((f) => f.name)} state={pending.state} error={pending.error} retry={() => retry(pending)} />}
         </div>
       </div>
-      {unattached && (
-        <div className="alert">Your message was sent, but a file didn't attach. <button className="link-btn" onClick={() => (carryDraft(draftKey, `draft:${unattached}`, ""), carryDraftFiles(draftKey, `draft:${unattached}`), dropDraftFile(draftKey), started(unattached))}>Open the chat</button></div>
-      )}
-      {notice && <div className="alert" role="status">{notice}</div>}
       <Composer key={`${agent.key}:${seed?.n ?? 0}`} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={pending ? undefined : opening?.starters} needsModel={opening?.needsModel} waiting={opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={draftKey} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={autoFocus ?? !mobile} onSend={send} accepted={accepted} locked={pending?.state === "sending"} />
       {!pending && below}
     </>

@@ -401,8 +401,9 @@ const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uu
 export const Stopped = z.object({ stopped: z.boolean() });
 /** `run`: the run the page showed working; a Stop never ends another (one that started since stops nothing). */
 const StopRun = z.object({ run: Id.optional() });
-// `request`: made once per send and resent on a retry, so a chat is started once.
-const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional(), request: z.uuid().optional() });
+// `request`: made once per send and resent on a retry, so a chat and its files are started once.
+// `files`: the first message's attachments, stored in the same transaction before its comment starts a run.
+const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional(), request: z.uuid().optional(), files: z.array(TaskAttach).max(20).optional() });
 const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
 // `agent`: the key of the agent that answers (the front agent, Aiden unless named), as for a new chat.
 const SideChatAsk = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
@@ -1615,7 +1616,7 @@ export const ROUTES = {
   "GET /api/connections/added/:name/access": { auth: "session", input: NoInput, output: ConnectionAccess },
   "GET /api/agents/:key": { auth: "session", input: NoInput, output: AgentPage },
   "GET /api/agents/:key/chats": { auth: "session", input: ChatsPage, output: Chats },
-  "POST /api/chats": { auth: "session", input: NewChat, output: NewChatOut },
+  "POST /api/chats": { auth: "session", input: NewChat, output: NewChatOut, maxBody: UPLOAD_MAX },
   "POST /api/agents/:key/chat": { auth: "session", input: ChatMessage, output: Posted },
   "GET /api/agents/:key/memory": { auth: "session", input: NoInput, output: AgentMemory },
   "GET /api/agents/:key/scorecard": { auth: "session", input: NoInput, output: Scorecard },

@@ -247,6 +247,9 @@ A chat never needs finishing: there is no Done or Archive. Every chat started on
 follow-ups are typed where it is open. An agent's standing chat, where its Slack, Telegram and WhatsApp DMs continue, is
 listed as "Messages and updates".
 
+- **Files on a send** go before the words reach the agent: a new chat's first message sends its files in the chat POST
+  (a retry resends the same request id, so neither chat nor files duplicate), and a follow-up uploads its files before
+  its comment. The agent reads them from its task context.
 - **One open chat** per page load (the store in `AskAiden.tsx`), shared by Home's box and Ask Aiden; a reload starts at a new
   chat. "@Name words" starts a new chat with that teammate and shows it; "@Name" alone opens their empty composer.
 - **Home's box** (`HomeChat.tsx`) rests as the composer in one row with "Recent chats" (a dialog). A send grows it once to

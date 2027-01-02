@@ -70,6 +70,9 @@ function shortDate(d: string): string {
 
 /** Paperclip's limit for one attached file. */
 export const MAX_FILE = 10 * 1024 * 1024;
+/** A first chat message's files: the kernel's POST /api/chats limit. */
+export const MAX_MESSAGE_FILES = 20;
+export const MAX_MESSAGE_BYTES = 25 * 1024 * 1024;
 export const fileSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
 /** "Thu, Oct 15" for a YYYY-MM-DD date. */

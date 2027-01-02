@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { Actor, AgentId, maskOwnerText, ownerSaid, refuse, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
@@ -5,7 +6,7 @@ import type { Tx } from "../store/index.ts";
 import { cutTitle } from "../text/index.ts";
 import { leadAgent } from "./lead.ts";
 import { fleetWork } from "./owner-call.ts";
-import { authorityFor, comment, createTask, quietChatTask, Report, type W } from "./tasks.ts";
+import { attach, attachOnce, authorityFor, comment, createTask, quietChatTask, Report, type W } from "./tasks.ts";
 
 // The owner's chats: a chat is a task that names the agent it is with (`chat_agent`), and an agent has as many as the owner
 // starts. `agents.chat_task` is only the one chat a channel's messages land in (`chatTask`). A chat is never finished or
@@ -173,19 +174,55 @@ export async function postOperatorAsk(w: W, by: { actor: Actor; effect: { key: s
   return { chat, number: c.number, relayed: Boolean(via) };
 }
 
+type ChatUpload = { name: string; mime: string; bytes: Uint8Array };
+
 /**
  * A new chat with an enabled agent, opened by the owner's first message (its first line titles it). The chat's creation
  * input is held and that message's input starts the one run, so the two are one transaction here. A resent `request` returns the
- * chat and message it already made.
+ * chat, message and files it already made.
  */
-export async function startChat(w: W, agent: AgentId, by: Actor, first: string, request?: string): Promise<Said | Refusal> {
+export async function startChat(w: W, agent: AgentId, by: Actor, first: string, request?: string, files: ChatUpload[] = []): Promise<Said | Refusal> {
   const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, agent]);
   if (!rows[0]) return refuse("agent_off", "this agent is turned off");
   // Masked before the title is cut, so a key straddling the cut is never half posted.
   const line = (by.kind === "user" || by.kind === "connector" ? maskOwnerText(first) : first).split("\n")[0]?.trim() || `Chat with ${z.string().parse(rows[0].name)}`;
-  const key = request ? `chat.start:${request}` : undefined;
-  const task = await createTask(w, { title: cutTitle(line), assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, ...(key ? { effect: { key, item: key } } : {}) });
-  return { task, comment: await comment(w, task, { body: first, by, ...(key ? { effect: { key: `${key}:first`, item: key } } : {}) }) };
+  // The request id names one immutable first message: a resend with the same words and files returns what it made, while
+  // the same id with anything changed is a conflict, never a silent reuse of the earlier result.
+  const claim = request
+    ? {
+        key: `chat.start:${request}`,
+        item: createHash("sha256")
+          .update(JSON.stringify([agent, first, files.map((f) => [f.name, f.mime, createHash("sha256").update(f.bytes).digest("hex")])]))
+          .digest("hex"),
+      }
+    : undefined;
+  const task = await createTask(w, { title: cutTitle(line), assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, ...(claim ? { effect: { key: claim.key, item: claim.item } } : {}) });
+  if (claim) {
+    const stored = z.string().optional().parse((await w.tx.query("select work_item from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, claim.key])).rows[0]?.work_item);
+    // A request started before payload fingerprints stored its request key instead: adopt the fingerprint only when
+    // the replay matches the chat and first message it already made.
+    if (stored !== claim.item) {
+      if (stored !== claim.key || files.length) return refuse("duplicate", "this request id already sent a different chat message");
+      const prior = z.object({ agent: z.string().nullable(), body: z.string().nullable() }).parse(
+        (await w.tx.query(
+          `select t.chat_agent as agent, coalesce(c.body, (select b.body from core.comments b
+               where b.workspace_id = t.workspace_id and b.task_id = t.id and b.kind = 'comment' order by b.at, b.id limit 1)) as body
+             from core.tasks t
+             left join core.effects f on f.workspace_id = t.workspace_id and f.effect_key = $2
+             left join core.comments c on c.workspace_id = t.workspace_id and c.id::text = f.ref_id
+            where t.workspace_id = $1 and t.id = $3`,
+          [w.ws, `${claim.key}:first`, task],
+        )).rows[0],
+      );
+      if (prior.agent !== agent || (prior.body !== first && prior.body !== maskOwnerText(first))) return refuse("duplicate", "this request id already sent a different chat message");
+      await w.tx.query("update core.effects set work_item = $3 where workspace_id = $1 and effect_key = $2", [w.ws, claim.key, claim.item]);
+    }
+  }
+  if (files.length) {
+    if (claim) await attachOnce(w, task, files, { key: `${claim.key}:files`, item: claim.item, by });
+    else for (const file of files) await attach(w, task, { ...file, bytes: Buffer.from(file.bytes), by });
+  }
+  return { task, comment: await comment(w, task, { body: first, by, ...(claim ? { effect: { key: `${claim.key}:first`, item: claim.item } } : {}) }) };
 }
 
 /**

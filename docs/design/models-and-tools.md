@@ -23,7 +23,7 @@ How the loop calls models and what the core task tools are. Paths are relative t
 ## Core task tools
 
 - Core task tools (declared in `src/tool-rows/core.ts`, handled in `src/loop/tools/`): every run has the task basics plus `task_update`, `task_schedule`,
-  the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext, run in the module workers' bwrap sandbox: no network, no vault, no kernel env), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
+  the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext, run in the module workers' bwrap sandbox: no network, no vault, no kernel env), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`; every run's task context names the task's attachments (id, name, MIME type and size) inside its fenced TASK block so it can call `task_file_read` directly), `task_block` (first-class blockers, `core.task_blockers`: the
   blocked task's agent runs again when the last one closes), `task_handoff`, `task_join` and `task_approvals`. The rest are granted
   per agent like any connection's tools (`core: [<tool>]`, rows written at start; a tool's `granted` and `settler` flags in `src/tool-rows/core.ts`): the chief of staff's
   fleet reads and `fleet_control`, `chat_open`, `task_stale`, `task_recurring` (the Researcher's too), and the Researcher's

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
-import { close, comment, conversationChat, resumeWait, sideChat, startChat, type Conversation } from "../../src/work/index.ts";
+import { attach, close, comment, conversationChat, resumeWait, sideChat, startChat, type Conversation } from "../../src/work/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -216,6 +216,46 @@ test("a side chat is linked to its task, shows the task as data, and never wakes
   // Nothing was posted on the task and its agent did not run again.
   expect((await w.comments(task)).length).toBe(thread);
   expect(await w.q("select count(*)::int as n from core.attempts where task_id = $1", [task])).toEqual(before);
+});
+
+test("a first chat message's file and a later message's file are named in the run's context and readable", async () => {
+  w = await loopWorld();
+  const l = w;
+  const agent = await l.agent("aiden");
+  const image = Buffer.from("not-really-a-png");
+  const request = crypto.randomUUID();
+  const upload = [{ name: "shot.png", mime: "image/png", bytes: image }];
+  l.replyAs(agent, { events: calls(fnCall("f0", "core__task_files", "{}")) }, { events: answer("I see the image.") });
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "what is in this image?", request, upload));
+  if ("code" in made) throw new Error(made.why);
+  const chat = made.task;
+  await l.settled(chat, 1);
+  // A resend under the same request returns the same chat and comment, and keeps one copy of each file.
+  expect(await l.tx((x) => startChat(x, agent, l.owner, "what is in this image?", request, upload))).toEqual(made);
+  expect(await l.q("select count(*)::int as n from core.attachments where task_id = $1", [chat])).toEqual([{ n: 1 }]);
+
+  const imageId = String((await l.q("select id from core.attachments where task_id = $1 and name = 'shot.png'", [chat]))[0]?.id);
+  const first = String((await l.specs(agent))[0]?.fullPrompt);
+  expect(first).toContain("task_file_read");
+  expect(first).toContain(`- ${imageId} shot.png (image/png, ${image.length} bytes)`);
+  expect(l.calls(agent).find((c) => c.name === "core__task_files")?.text).toContain(`- ${imageId} shot.png (image/png, ${image.length} bytes)`);
+
+  // The later message's file is attached before its comment wakes the run; the run reads the first message's image.
+  const number = Number((await l.q("select number from core.tasks where id = $1", [chat]))[0]?.number);
+  l.replyAs(agent, { events: calls(fnCall("r0", "core__task_file_read", JSON.stringify({ task: number, file: imageId }))) }, { events: answer("The notes are here.") });
+  const notes = "the answer is 42";
+  const notesId = await l.tx(async (x) => {
+    const id = await attach(x, chat, { name: "notes.txt", mime: "text/plain", bytes: Buffer.from(notes), by: l.owner });
+    await comment(x, chat, { body: "and read the notes", by: l.owner });
+    return id;
+  });
+  await l.settled(chat, 2);
+  const second = String((await l.specs(agent))[1]?.fullPrompt);
+  expect(second).toContain(`- ${imageId} shot.png (image/png, ${image.length} bytes)`);
+  expect(second).toContain(`- ${notesId} notes.txt (text/plain, ${Buffer.byteLength(notes)} bytes)`);
+  const read = l.calls(agent).find((c) => c.name === "core__task_file_read");
+  expect(read?.text).toContain("Image shot.png");
+  expect(read?.images).toHaveLength(1);
 });
 
 test("a chat's title cut at an emoji leaves no lone surrogate", async () => {
