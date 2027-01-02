@@ -186,7 +186,7 @@ describe("sidebar", () => {
 
 describe("today's brief", () => {
   const brief = { task: "b1", identifier: "WOR-77" };
-  const task = { id: "b1", identifier: "WOR-77", title: "Daily brief", description: "# Your brief\n\nThree things need you.", status: "open", priority: "none", labels: [], comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null };
+  const task = { id: "b1", identifier: "WOR-77", title: "Daily brief", description: "# Your brief\n\nThree things need you.", status: "open", priority: "none", labels: [], comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [] };
   const withBrief = (path: string, method: string) => {
     if (path === "/api/home" && method === "GET") return answer({ ...home, brief });
     if (path === "/api/tasks/b1" && method === "GET") return answer(task);

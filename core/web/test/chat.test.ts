@@ -16,7 +16,7 @@ const comment = (id: string, who: "me" | "agent" | "connector", body: string, at
 });
 const thread = (o: Record<string, unknown> = {}) => ({
   id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden", status: "open", priority: "none", labels: [], assignee: "a1", assigneeName: "Aiden", description: "", bucket: null, lane: null,
-  comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null, modelPaused: null, ...o,
+  comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], modelPaused: null, ...o,
 });
 const AIDEN_FACE_KIT = { hair: "short", accessory: "none", body: "tie", skin: 0, hair_color: 0, palette: 0 };
 const MAX_FACE_KIT = { hair: "curly", accessory: "earrings", body: "badge", skin: 6, hair_color: 6, palette: 6 };
@@ -310,7 +310,7 @@ describe("selecting a task while Ask Aiden is open", () => {
   };
   const issue = {
     ...task, description: "", bucket: "triage", lane: null, failed: false, comments: [], files: [], parentRef: null, children: [], waiting: null,
-    decisions: [], attempts: [], mergedInto: null, chat: null, aside: null, asideOf: null, modelPaused: null, lines: [],
+    decisions: [], attempts: [], chat: null, aside: null, asideOf: null, modelPaused: null, lines: [],
   };
   const routesFor = (path: string, method: string) => {
     if (path === "/api/board") return answer({ ...board, buckets: { ...board.buckets, triage: [task] } });

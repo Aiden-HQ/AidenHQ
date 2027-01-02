@@ -40,7 +40,7 @@ const Parked = z.object({ agent: AgentId, task: TaskId, item: z.string() });
 async function onProvider(tx: Tx, ws: WorkspaceId, answered: boolean, item: string | null = null): Promise<z.infer<typeof Parked>[]> {
   const { rows } = await tx.query(
     `select p.agent_id as agent, p.task_id as task, p.item from core.pending p
-     join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id and ${OPEN_TASK("t")} and t.merged_into is null and t.chat_agent is null
+     join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id and ${OPEN_TASK("t")} and t.chat_agent is null
      join lateral (select a.id, a.outcome->>'code' as code from core.attempts a where a.workspace_id = p.workspace_id and a.task_id = p.task_id
        order by a.started_at desc, a.id desc limit 1) a on a.code in ('provider', 'signed_out')
      join lateral (select s.provider, s.ended_at, coalesce(s.run_state->'paused'->>'kind', s.run_state->'provider'->>'kind') as kind

@@ -1,13 +1,13 @@
 // Tasks' one key map: Mine, Delegated and All bind every key to the same action. J/K move, Enter opens the drawer, O the page, E done, X dismiss
-// (close as cancelled), A assign, L later, M merges into another task, the left and right arrows hop to the next column, D shows the Done column;
+// (close as cancelled), A assign, L later, the left and right arrows hop to the next column, D shows the Done column;
 // Shift+J or Shift+K ranks the task one place down or up its column; a number key moves the task to that column of the view,
 // counted left to right (a view whose columns are the kernel's lanes, Delegated, has none to move to). Each view supplies its rows and actions.
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 
-export type TaskAction = "down" | "up" | "open" | "done" | "dismiss" | "assign" | "later" | "page" | "merge" | "rankDown" | "rankUp" | "left" | "right" | "showDone";
+export type TaskAction = "down" | "up" | "open" | "done" | "dismiss" | "assign" | "later" | "page" | "rankDown" | "rankUp" | "left" | "right" | "showDone";
 
 // L is Later, so the columns hop on the arrow keys.
-export const KEYS: Readonly<Record<string, TaskAction>> = { j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", Enter: "open", o: "page", e: "done", x: "dismiss", a: "assign", l: "later", m: "merge", ArrowLeft: "left", ArrowRight: "right", d: "showDone" };
+export const KEYS: Readonly<Record<string, TaskAction>> = { j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", Enter: "open", o: "page", e: "done", x: "dismiss", a: "assign", l: "later", ArrowLeft: "left", ArrowRight: "right", d: "showDone" };
 
 /** What a key press means: an action, a column number (1-based), or nothing. J and K rank with Shift held, never by the letter's case (Caps Lock types J). */
 export function keyOf(key: string, shift = false): { action: TaskAction } | { column: number } | null {

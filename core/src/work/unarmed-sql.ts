@@ -28,7 +28,7 @@ export const unarmedSql = (ws: string, task: string | null, claimed: boolean, pa
   join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id and a.enabled
   join lateral (select i.id, i.state, i.exec_gen from core.work_items i where i.workspace_id = t.workspace_id and i.agent_id = t.assignee_agent_id and i.task_id = t.id
                 order by i.ended_at desc nulls first, i.id desc limit 1) li on ${parked ? PARKED_NEWEST : "li.state = 'done'"}
-  where t.workspace_id = ${ws} and ${task === null ? "true" : `t.id = ${task}`} and t.status = 'open' and t.chat_agent is null and t.merged_into is null
+  where t.workspace_id = ${ws} and ${task === null ? "true" : `t.id = ${task}`} and t.status = 'open' and t.chat_agent is null
     and not ${STANDING("t")}
     and not exists (select 1 from core.attempts x where x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'running')
     and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id

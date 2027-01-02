@@ -10,7 +10,7 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
 import type { ModuleHost } from "../../src/modhost/index.ts";
 import { consumerPorts } from "../../src/runtime/index.ts";
-import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
+import { sourcesRetention } from "../../src/sources/index.ts";
 import type { Store, Tx } from "../../src/store/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { assign, close, createTask, dropParked, enqueue, conversationChat, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, startConsumer, startScheduler, syncModuleSubscriptions, syncRoutineSubscription, HandlerBreach, HandlerRetry } from "../../src/work/index.ts";
@@ -1479,7 +1479,7 @@ test("delivery health writes the kernel heartbeat before its first post-resume c
     }
   }));
 
-// Replay of set-aside events: by the owner on the Board, and by the settler through fleet_operate.
+// Replay of set-aside events, and a stopped subscription's resync: by the settler, through fleet_operate.
 
 // The watcher's subscription with `ids` set aside: the handler fails until `fixed()`.
 // `own`: the events set aside are the module's own work (`watcher.due`), whose pass may return calls.
@@ -1527,7 +1527,7 @@ test("replay re-delivers one poisoned event once", () =>
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'replayed'")).toHaveLength(1);
   }));
 
-test("the settler's fleet_operate replay_events delivers a module subscription's set-aside events through the Board's replay", () =>
+test("the settler's fleet_operate replay_events delivers a module subscription's set-aside events", () =>
   run(async (s) => {
     const { sub, fixed } = await setAside(s, "p1", "p2");
     expect(await s.poison()).toHaveLength(2);
@@ -1677,12 +1677,18 @@ test("a module subscription that declares on_behind: resync moves past a retenti
     expect((await s.subRow(converges!)).state).toBe("active");
     expect(s.handled.flatMap(ids)).toContain("g3");
     expect((await s.w.q("select outcome, resolved_at is not null as resolved from core.dispositions where subject = $1 order by at", [`subscription:${converges}`])).map((r) => [r.outcome, r.resolved])).toEqual([["window_expired", true], ["resynced", false]]);
-    // The other stops until the owner resyncs it, as before.
+    // The other stops until the settler resyncs it.
     expect((await s.subRow(needsAll!)).state).toBe("behind");
+    const steward = await settler(s);
+    const resync = { op: "resync_events", subscription: needsAll!, reason: "nothing it needs was lost" };
+    expect(await operate(s, steward, resync)).toMatchObject({ kind: "ok" });
+    expect((await s.subRow(needsAll!)).state).toBe("active");
+    expect(await operate(s, steward, resync)).toMatchObject({ kind: "refused", code: "nothing_to_do" });
+    await s.w.q("update core.subscriptions set state = 'behind' where id = $1", [needsAll]);
     // A row already behind that comes to declare it is moved at the next sync.
     await s.subscribe("other", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" }, onBehind: "resync" }]);
     expect((await s.subRow(needsAll!)).state).toBe("active");
-  }));
+  }, { review: approve }));
 
 test("selector filters resource, data and contains as legacy", () => {
   const ev = { connection: "slack", resource: "C1", kind: "message", author: "U1", text: "Please pay the INVOICE", bot: false, data: { team: "T1", n: 2 } };
@@ -1696,25 +1702,6 @@ test("selector filters resource, data and contains as legacy", () => {
   ];
   for (const [sel, want] of cases) expect(matches(Selector.parse(sel), ev)).toBe(want);
 });
-
-test("whyNot finds a held, a refused and a poisoned item by text", () =>
-  run(async (s) => {
-    const sub = await s.sub();
-    s.ref.handle = async () => {
-      throw new Error("handler exploded");
-    };
-    await s.send({ id: "w1", text: "cc nobody", owner: true, connection: "plain" });
-    await s.send({ id: "w2" });
-    await drained(s, sub);
-    await s.w.q(
-      "insert into core.dispositions (workspace_id, subject_kind, subject, position, source_id, outcome, why) values ($1, 'event', $2, 1, 'h1', 'held', 'held: 00000000-0000-0000-0000-000000000001')",
-      [s.w.ws, CONN],
-    );
-    const find = (q: string) => s.w.core.store.tx((tx) => whyNot(tx, s.w.ws, q, { limit: 10 }));
-    expect((await find("unattested")).map((r) => r.outcome)).toEqual(["refused"]);
-    expect((await find("held")).map((r) => r.outcome)).toEqual(["held"]);
-    expect((await find("exploded")).map((r) => [r.outcome, r.event?.kind])).toEqual([["poison", "message"]]);
-  }));
 
 // Event routines and their standing tasks.
 

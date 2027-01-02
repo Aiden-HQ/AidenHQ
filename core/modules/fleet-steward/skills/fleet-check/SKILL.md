@@ -13,6 +13,6 @@ On a check run, work what `fleet_status` shows and what you hold open. For each:
 - The same repair failing twice means a product defect. Stop retrying.
 - An incident that already has its own task is worked there; it closes itself on recovery.
 - Pause a routine that loops or wastes spend, and hold it on a task of yours marked `fleet-steward:paused:<key>` that says what releases it. Resume only pauses that are yours; tell the chief of staff once about one nobody made.
-- A reconnect, reinstall, permission or Board Resync is the owner's: say it once, with the link or the exact setting.
+- A reconnect, reinstall or permission is the owner's: say it once, with the link or the exact setting.
 - A call only the owner can make: a task for `chief-of-staff` titled "Decide for the owner: #<n>" with the options, your recommendation and the `owner` class, or `owner_decision: true` and the line of their decisions that reserves it. Keep the asking work open until the answer is back.
 - An issue waiting on a label goes to the Maintainer.

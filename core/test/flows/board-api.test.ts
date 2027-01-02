@@ -946,7 +946,6 @@ test("every route's output parses with its contract", async () => {
     ["/api/costs/top", { input: { model: "m/one" } }],
     ["/api/flow", {}],
     ["/api/attempts/:id", { params: { id: attempt } }],
-    ["/api/why", { input: { q: "x" } }],
     ["/api/settings", { input: { scope: "core" } }],
     ["/api/settings/revisions", {}],
     ["/api/settings/updates/refused", {}],
@@ -1027,12 +1026,12 @@ test("a list the owner has not ranked keeps its order: through equal times, an e
   expect(await lists()).toEqual({ board: left, home: left });
 });
 
-test("plan, merge, read, snooze, seen and search from the Board", async () => {
+test("plan, read, snooze, seen and search from the Board", async () => {
   const x = await open();
   const made = async (title: string) => z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title, assignee: "me", bucket: "triage" } })).body).id;
   const a = await made("Draft the venue note");
   const b = await made("Offsite plan");
-  const row = async (id: string) => (await x.q("select bucket, priority, labels, merged_into, status from core.tasks where id = $1", [id]))[0];
+  const row = async (id: string) => (await x.q("select bucket, priority, labels, status from core.tasks where id = $1", [id]))[0];
 
   // Plan answers what it replaced, and planning with that is Undo, back to the day it entered its bucket.
   await x.q("update core.tasks set bucket_since = '2026-12-01' where id = $1", [a]);
@@ -1048,12 +1047,7 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   const bad = await x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: { planOn: "2026-02-30" } });
   expect(bad).toMatchObject({ status: 400, body: { code: "invalid_input", errors: [{ field: "planOn" }] } });
 
-  // Merge moves the thread and closes the from task as merged.
-  await x.call("POST", "/api/tasks/:id/comments", { params: { id: a }, input: { body: "Venue shortlist attached" } });
-  expect((await x.call("POST", "/api/tasks/:id/merge", { params: { id: a }, input: { into: b } })).status).toBe(200);
-  expect(await row(a)).toMatchObject({ merged_into: b, status: "cancelled" });
-  expect((await x.call("GET", "/api/tasks/:id", { params: { id: b } })).body).toMatchObject({ comments: expect.arrayContaining([expect.objectContaining({ body: "Venue shortlist attached" })]) });
-  expect((await x.call("POST", "/api/tasks/:id/merge", { params: { id: b }, input: { into: b } })).body).toMatchObject({ code: "self_merge" });
+  await x.call("POST", "/api/tasks/:id/comments", { params: { id: b }, input: { body: "Venue shortlist attached" } });
 
   // Read and snooze are the owner's own rows.
   expect((await x.call("POST", "/api/tasks/:id/read", { params: { id: b } })).status).toBe(200);
@@ -1081,34 +1075,6 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
 
   // Only the owner.
   expect((await x.call("POST", "/api/home/snooze", { input: { ref: `task:${b}`, until: null }, signedOut: true })).body).toMatchObject({ code: "signed_out" });
-});
-
-test("a merge locks both tasks in one order, never the source first", async () => {
-  const x = await open();
-  const made = async (title: string) => z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title, assignee: "me", bucket: "triage" } })).body).id;
-  const [lo, hi] = [await made("One"), await made("Two")].sort();
-  // Another transaction holds the lower task, as an opposite merge would after taking it first.
-  const holder = await x.db.owner.pool.connect();
-  const probe = await x.db.owner.pool.connect();
-  let merging: ReturnType<typeof x.call> | undefined;
-  let free = false;
-  // Both clients go back to the pool whatever fails, so a failed wait never leaves the merge blocked or teardown hung.
-  try {
-    await holder.query("begin");
-    await holder.query("select 1 from core.tasks where id = $1 for no key update", [lo]);
-    merging = x.call("POST", "/api/tasks/:id/merge", { params: { id: hi ?? "" }, input: { into: lo } });
-    await until("the merge waiting on the lower task", async () => ((await x.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.tasks%'")).rowCount ?? 0) > 0);
-    // While it waits, it holds nothing on the higher task, so the opposite merge can take both in turn.
-    await probe.query("begin");
-    free = await probe.query("select 1 from core.tasks where id = $1 for no key update nowait", [hi]).then(() => true, () => false);
-  } finally {
-    await probe.query("rollback").catch(() => undefined);
-    probe.release();
-    await holder.query("rollback").catch(() => undefined);
-    holder.release();
-  }
-  expect(await merging).toMatchObject({ status: 200 });
-  expect(free).toBe(true);
 });
 
 test("a detached card is found on the self-task that waits for it, and Home links there", async () => {

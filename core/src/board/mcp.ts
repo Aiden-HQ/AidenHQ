@@ -492,17 +492,16 @@ function boardTools(): OwnerTool[] {
     ownerTool({
       name: "update_task",
       description:
-        "Change one task: `comment` (text); `status` (done, cancelled, or open to reopen); `move` (bucket and/or date, `clear` drops the date); `hand_over` (`to` an agent key, or me; `text` is the note); `merge` (`into` another task); `recurring` (cron and tz); `retry` (failed work); `read` (mark it read).",
+        "Change one task: `comment` (text); `status` (done, cancelled, or open to reopen); `move` (bucket and/or date, `clear` drops the date); `hand_over` (`to` an agent key, or me; `text` is the note); `recurring` (cron and tz); `retry` (failed work); `read` (mark it read).",
       input: z.object({
         id: TaskRefIn,
-        action: z.enum(["comment", "status", "move", "hand_over", "merge", "recurring", "retry", "read"]),
+        action: z.enum(["comment", "status", "move", "hand_over", "recurring", "retry", "read"]),
         text: z.string().trim().min(1).max(20_000).optional(),
         status: z.enum(["done", "cancelled", "open"]).optional(),
         bucket: Bucket.optional(),
         date: Day.optional(),
         clear: z.boolean().optional(),
         to: z.string().max(200).optional(),
-        into: TaskRefIn.optional(),
         recurring: Recurring.optional(),
       }),
       access: "write",
@@ -527,11 +526,6 @@ function boardTools(): OwnerTool[] {
             const g = a.to === "me" ? undefined : await agentOf(c, a.to);
             if (fail(g)) return g;
             r = await c.call("POST /api/tasks/:id/assign", { params, input: { to: g ? g.id : "me", ...(a.text ? { note: a.text } : {}) } });
-            break;
-          }
-          case "merge": {
-            const into = a.into ? await taskId(c, a.into) : missing("into");
-            r = fail(into) ? into : await c.call("POST /api/tasks/:id/merge", { params, input: { into } });
             break;
           }
           case "recurring":

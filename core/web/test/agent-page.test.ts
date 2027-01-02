@@ -1,5 +1,5 @@
 // An agent's page, Costs and Flow on the kernel's Board API: every field saves at once with "Saved · Undo", a save that lost says
-// so, the handbook edits and resets, Costs draws the ledger, and Flow's "why didn't it arrive" offers Replay and Resync.
+// so, the handbook edits and resets, and Costs draws the ledger.
 import { describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
 import { AgentPage } from "../src/AgentPage";

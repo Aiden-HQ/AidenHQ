@@ -265,7 +265,7 @@ const askLine = (title: string, body: string): string => {
 };
 
 const Recheck = z.object({ id: z.string(), number: z.coerce.number(), title: z.string(), body: z.string(), status: z.string(), updated_at: z.date(), created_at: z.date(), by_kind: z.string().nullable(), reopened_at: z.date().nullable() });
-const ELIGIBLE = `t.workspace_id = $1 and u.role = 'owner' and ${OPEN_TASK("t")} and t.merged_into is null and t.schedule_id is null and t.chat_agent is null
+const ELIGIBLE = `t.workspace_id = $1 and u.role = 'owner' and ${OPEN_TASK("t")} and t.schedule_id is null and t.chat_agent is null
   and t.updated_at < $2 and not (t.labels && $3::text[])
   and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = u.id and z.ref = 'task:' || t.id::text and z.until > $4)`;
 

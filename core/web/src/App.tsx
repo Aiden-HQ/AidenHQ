@@ -314,7 +314,6 @@ function Help({ onClose }: { onClose: () => void }) {
     ["⇧J / ⇧K", "Rank the task one place down / up its column"],
     ["← →", "Board: select the next column's task"],
     ["o", "Open the task page"],
-    ["m", "Merge the task into another"],
     ["d", "All: show or hide the Done column"],
     ["1 – 5", "Move the task to that column of the view, left to right"],
     ["c", "New task"],
