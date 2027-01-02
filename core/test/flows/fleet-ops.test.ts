@@ -1087,8 +1087,10 @@ test("a Fleet Steward-filed Operator ask posts into the chief's chat past intern
   expect(await l.events("notice.owner")).toHaveLength(1);
 
   // An ask with no owner class on that same fleet task still settles with the Steward, never the owner.
-  l.replyAs(chief, { events: calls(call("q1", "core__ask", { question: "Should the host install gocryptfs?" })) });
+  l.replyAs(chief, { events: calls(call("q1", "core__ask", { question: "Should the host install gocryptfs?" })) }, { events: answer("Asked.") });
   const ask3 = await operatorAsk("Operator ask: sudo apt-get install -y gocryptfs", "Already asked?", chief);
+  // Its run ends before the next script is set, or it would take that one's calls.
+  await l.settled(ask3);
   await until("the ask routes to the Fleet Steward", async () => (await l?.q("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [l!.ws, ask3]))?.[0]?.waiting_on?.requester?.kind === "agent");
   expect((await l.q("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [l.ws, ask3]))[0]?.waiting_on?.requester).toMatchObject({ kind: "agent", agent: steward });
   expect(await l.events("notice.owner")).toHaveLength(1);
