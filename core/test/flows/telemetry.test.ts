@@ -347,12 +347,12 @@ test("how an outage ended: by itself or by a person's sign-in, why, and how long
   const then = sent().length;
   await account({ account: "acme-a", expired: true, reason: "refresh_refused" });
   await account({ account: "acme-b", expired: false, was: "connected", by: "person", signin: "again" });
-  await account({ account: "acme-a", expired: false });
+  await account({ account: "acme-a", expired: false, how: "call" });
   await x.pass();
   expect(sent().slice(then)).toEqual([
     ["slack", "account", "connected", "needs_connect", "refresh_refused", true],
     ["slack", "account", "connected", "connected", null, "person", "again", null, true],
-    ["slack", "account", "needs_connect", "connected", null, "itself", "refresh_refused", false],
+    ["slack", "account", "needs_connect", "connected", null, "itself", "call", "refresh_refused", false],
   ]);
   expect(x.r.bodies.join("")).not.toContain("cme");
 });

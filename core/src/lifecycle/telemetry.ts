@@ -237,8 +237,8 @@ export function startTelemetry(d: Deps) {
    * given; the owner's own disconnect only when nothing else was wrong). Neither is known when that transition is not in the log or
    * came before the last consent boundary (its start was never this install's to send). One read for the whole page.
    */
-  async function outages(db: Db, recoveries: Logged[], cut: Date | null): Promise<Map<bigint, { down: number | null; cause: Reason | null }>> {
-    const out = new Map<bigint, { down: number | null; cause: Reason | null }>();
+  async function outages(db: Db, recoveries: Logged[], cut: Date | null): Promise<Map<bigint, { down: number | null; cause: Reason | null; worked: boolean }>> {
+    const out = new Map<bigint, { down: number | null; cause: Reason | null; worked: boolean }>();
     if (!recoveries.length) return out;
     const conns = [...new Set(recoveries.map((e) => ConnBody.parse(e.body).connection))];
     const last = recoveries.reduce((m, e) => (e.position > m ? e.position : m), 0n);
@@ -250,7 +250,7 @@ export function startTelemetry(d: Deps) {
     )).flatMap((r) => {
       const b = ConnBody.safeParse(r.body);
       const move = b.success ? moveOf(b.data) : null;
-      return b.success && move ? [{ position: z.coerce.bigint().parse(r.position), at: z.date().parse(r.at), connection: b.data.connection, part: partOf(b.data), move }] : [];
+      return b.success && move ? [{ position: z.coerce.bigint().parse(r.position), at: z.date().parse(r.at), connection: b.data.connection, part: partOf(b.data), move, worked: b.data.worked }] : [];
     });
     for (const e of recoveries) {
       const b = ConnBody.parse(e.body);
@@ -260,17 +260,18 @@ export function startTelemetry(d: Deps) {
       if ((scope === "account" || scope === "need") && part === null) continue;
       let start: Date | null = null;
       let cause: Reason | null = null;
+      let worked = true;
       for (const r of rows) {
         if (r.connection !== b.connection || r.move.scope !== scope || r.part !== part || r.position >= e.position) continue;
         if (r.move.to === "connected") [start, cause] = [null, null];
         else {
-          if (r.move.from === "connected") start ??= r.at;
+          if (r.move.from === "connected") [start, worked] = [start ?? r.at, r.worked !== false];
           const why = r.move.reason;
           if (start && why && !(cause && SIGN_IN.has(cause)) && !(cause && why === "owner")) cause = why;
         }
       }
       const known = start && (!cut || start >= cut) ? start : null;
-      out.set(e.position, { down: known ? seconds(e.at.getTime() - known.getTime()) : null, cause: known ? cause : null });
+      out.set(e.position, { down: known ? seconds(e.at.getTime() - known.getTime()) : null, cause: known ? cause : null, worked });
     }
     return out;
   }
@@ -296,10 +297,10 @@ export function startTelemetry(d: Deps) {
         const move = b.success ? moveOf(b.data) : null;
         if (!b.success || !move) continue;
         const was = ended.get(e.position);
-        // Who ended it is the action's own word: a need's end names nobody, so neither does this.
-        const by = b.data.by ?? (move.scope === "need" || move.scope === "app" ? undefined : "itself");
+        // Who ended it is the action's own word: a need's end names nobody, and nor does a row from before it was logged.
+        const by = b.data.by ?? (b.data.how && "itself");
         // A connection the owner disconnected to sign in again held one before: the log remembers what its row forgot.
-        const signin = b.data.signin && (was?.cause ? "again" : b.data.signin);
+        const signin = b.data.signin && (was?.cause && was.worked ? "again" : b.data.signin);
         const back = move.to === "connected" ? { ...(by ? { by } : {}), ...(signin ? { signin } : {}), ...(by === "itself" && b.data.how ? { how: b.data.how } : {}), cause: was?.cause ?? (isReason(b.data.cause) ? b.data.cause : null) }
           : b.data.worked === undefined ? {} : { worked: b.data.worked };
         out.push({ ...base, ...release, kind: "connection.transition", connection: n.connection(b.data.module, b.data.connection), module: n.module(b.data.module), ...move, down_s: was?.down ?? null, ...back });

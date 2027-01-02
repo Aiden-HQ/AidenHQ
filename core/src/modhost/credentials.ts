@@ -263,7 +263,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       [d.ws, connection, account, expired],
     );
     if (!moved.rowCount) return false;
-    for (const r of rows) await append(tx, d.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: r.name, module: r.module, status: r.status, scope: "account", account, expired, reason: expired ? (why ?? "unknown") : null } });
+    for (const r of rows) await append(tx, d.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: r.name, module: r.module, status: r.status, scope: "account", account, expired, ...(expired ? { reason: why ?? "unknown" } : { reason: null, how: "call" }) } });
     return true;
   };
 

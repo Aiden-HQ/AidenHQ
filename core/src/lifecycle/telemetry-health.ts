@@ -325,9 +325,10 @@ export function startHealthTelemetry(d: Deps) {
 
   async function feeds(db: Db, from: number, to: number) {
     const scopes = (await db.query(
-      // Due at the scheduler's own deadline: a paused or disconnected account owes no poll.
+      // Due at the scheduler's own deadline: a paused or disconnected account owes no poll, nor does a source whose connection is down.
       `select s.source, count(*) filter (where s.state <> 'retired')::int as scopes,
-              extract(epoch from ($2::timestamptz - min(greatest(s.next_at, a.paused_until)) filter (where s.state <> 'retired' and s.auth is null and s.next_at is not null and a.live and a.disconnected_at is null and greatest(s.next_at, a.paused_until) <= $2)))::float8 as late
+              extract(epoch from ($2::timestamptz - min(greatest(s.next_at, a.paused_until)) filter (where s.state <> 'retired' and s.auth is null and s.next_at is not null and a.live and a.disconnected_at is null and greatest(s.next_at, a.paused_until) <= $2
+                and not exists (select 1 from core.source_schemas x join core.connections c on c.workspace_id = x.workspace_id and c.name = x.connection where x.workspace_id = s.workspace_id and x.source = s.source and c.status <> 'connected' and c.outage_since is null))))::float8 as late
        from core.source_scopes s left join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account where s.workspace_id = $1 group by s.source`,
       [d.ws, new Date(to)],
     )).rows;
