@@ -326,6 +326,7 @@ for (const recorded of [true, false]) {
       const waiting = async () => (await b.l.q("select r.run_id, r.state, r.available_at > now() + interval '20 minutes' as later from absurd.r_runs r join core.attempts a on a.id = r.task_id::text where a.task_id = $1", [b.task]))[0];
       await b.l.q("update absurd.r_runs set available_at = now() where run_id = $1", [(await waiting())?.run_id]);
       await driven(b, "the attempt waits on", async () => ((await waiting())?.later ? true : undefined));
+      expect(await waiting()).toMatchObject({ state: "sleeping" });
       expect(await b.row()).toMatchObject({ state: "running", stop_reason: null });
       // A replacement gets what is left of the run, not a deadline already past.
       stub.views.delete(b.id);

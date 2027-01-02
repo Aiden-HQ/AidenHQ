@@ -117,7 +117,7 @@ export function createApi(d: ApiDeps) {
   const chain = async (s: UpdaterState | null) => chainOf((await d.chain?.read()) ?? null, s, clock());
 
   // Work is asked for only while a missed night waits to be made up for; a kernel that can't say is never idle.
-  const missed = async () => (d.night?.missed() ? ((await d.night.busy()) === 0 ? "idle" : "busy") : null);
+  const missed = async () => (d.night?.missed() ? ((await d.night.busy().catch(() => undefined)) === 0 ? "idle" : "busy") : null);
 
   async function retry(s: UpdaterState | null) {
     // A dev build is not on the release line: nothing is offered or re-filed while it runs.
