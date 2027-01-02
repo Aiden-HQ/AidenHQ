@@ -99,6 +99,11 @@ export function boxServer({ kernelUrl, key, waitMs = KERNEL_WAIT_MS, retryMs = 1
         delay = Math.min(delay * 2, RETRY_MAX_MS);
         return true;
       };
+      // For a write that may have reached the kernel before it died: never resent here, the box's harness owns its retry or resume.
+      const restarting = () => {
+        release();
+        res.writeHead(503, { "content-type": "application/json", "retry-after": "5" }).end(JSON.stringify({ error: { code: 503, type: "kernel_unreachable", message: "the kernel is restarting; try again shortly" } }));
+      };
       const send = () => {
         if (hungUp) return;
         up = http.request(
@@ -106,13 +111,11 @@ export function boxServer({ kernelUrl, key, waitMs = KERNEL_WAIT_MS, retryMs = 1
           (ur) => {
             const status = ur.statusCode ?? 502;
             if (PROXY_DOWN.has(status) && ur.headers[KERNEL_ANSWER] === undefined) {
-              // A proxy's answer while the kernel restarts. A read is resent (reading twice changes nothing); a write may have reached
-              // the kernel before it died, so it is never resent here: the box is told, and its harness's own retry or resume owns it.
+              // A proxy's answer while the kernel restarts. A read is resent (reading twice changes nothing); a write is not.
               ur.on("error", () => undefined);
               ur.resume();
               if (req.method === "GET" && resend("the kernel is down")) return;
-              release();
-              return void res.writeHead(503, { "content-type": "application/json", "retry-after": "5" }).end(JSON.stringify({ error: { code: 503, type: "kernel_unreachable", message: "the kernel is restarting; try again shortly" } }));
+              return restarting();
             }
             release();
             res.writeHead(status, ur.headers);
@@ -124,8 +127,9 @@ export function boxServer({ kernelUrl, key, waitMs = KERNEL_WAIT_MS, retryMs = 1
           if (hungUp) return;
           // Nothing reached the kernel on a refused connection, so resending is safe; a read (GET) cut before its answer
           // began (the kernel died mid-request) is resent too, since reading twice changes nothing.
-          const again = e.code === "ECONNREFUSED" || (req.method === "GET" && !res.headersSent && (e.code === "ECONNRESET" || e.code === "EPIPE"));
-          if (again && resend(`the kernel refused the connection (${e.code})`)) return;
+          const cut = !res.headersSent && (e.code === "ECONNRESET" || e.code === "EPIPE");
+          if ((e.code === "ECONNREFUSED" || (cut && req.method === "GET")) && resend(`the kernel refused the connection (${e.code})`)) return;
+          if (cut && req.method !== "GET") return restarting();
           fail(res, 502, "kernel_unreachable", `the kernel is unreachable (${e.message})`);
         });
         up.end(body);

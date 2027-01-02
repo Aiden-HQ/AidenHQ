@@ -1,4 +1,4 @@
-# The scriptable fake box the launcher tests run. It keeps the base images the repo already pins (node:24.23.0 and bun 1.4.5).
+# The scriptable fake box the launcher tests run. It keeps the base images the repo already pins (node:24.24.0 and bun 1.4.5).
 FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 # The launcher runs a box as its own uid, so the workspace is writable by any; /data is the fake app's volume, which a new

@@ -40,7 +40,8 @@ trusted) with `--memory`/`--memory-swap`, `--cpus` and `--pids-limit` set, `--sh
   an nft table that drops anything addressed to the host (its LAN, tailnet and bridge addresses) except the launcher's one
   listener port. Boxes keep the public Internet. The launcher reaches the kernel's box routes over a direct loopback port
   (`127.0.0.1:3122`, published from the kernel's listener), not through the board's Caddy proxy, so a stopped or restarting
-  Caddy does not stall agent runs or the fleet's `restart_service` calls.
+  Caddy does not stall agent runs or the fleet's `restart_service` calls. When the kernel dies mid-request, the launcher sends a
+  read again and answers a write with a 503, so the box's own retry decides.
 - **Mounts.** A session gets its task workspace volume, an out folder per generation, a read-only in folder and, when it
   runs on the owner's Claude plan, the plan login folder. A check gets its snapshot at `/workspace` (read-only when the recipe
   says so) and its out folder, plus the shared check cache (`aidenhq-check-cache`) at `/aidenhq-cache` only when its manifest
