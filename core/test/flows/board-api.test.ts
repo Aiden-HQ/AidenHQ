@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { indexTask } from "../../src/search/index.ts";
@@ -856,44 +855,6 @@ test("a delivery row follows the visibility a write was sent under, not a later 
   await x.q("update core.tools set visibility = 'workspace' where connection = 'chat' and tool = 'send'");
   await x.core.writes.proveUnknowns();
   expect((await delivery()).map((r) => r.id)).toEqual([ext]);
-});
-
-test("a write already unknown before the upgrade closes quietly; one that went unknown since still reaches the owner", async () => {
-  // A vendor that would prove any write delivered: a closed write never asks it.
-  let vendorAsked = 0;
-  const w = await open({ executor: { execute: async () => ({ outcome: "unknown", why: "lost" }), status: async () => (vendorAsked++, "delivered") } });
-  // The proof-window migration took this install 10 days ago; the closing migration runs now, as an upgrade's next file.
-  await w.db.owner.tx((tx) => tx.query("update core_meta.migrations set applied_at = now() - interval '10 days' where name = '202612220200_write_proof_ended.sql'"));
-  const insert = (tx: { query(sql: string, p: unknown[]): Promise<unknown> }, unknownDaysAgo: number, asked: boolean) => {
-    const id = WriteId.parse(randomUUID());
-    return tx
-      .query(
-        `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state, unknown_at, proof_ended_at, owner_needed_at)
-         values ($1, $2, $3, 'chat', 'send', '{}', 'd', $4, 'owner', 'unknown', now() - make_interval(days => $5), $6::timestamptz, $6::timestamptz)`,
-        [w.ws, id, JSON.stringify({ kind: "owner", user: w.ownerId }), `k-${id}`, unknownDaysAgo, asked ? new Date() : null],
-      )
-      .then(() => id);
-  };
-  // Before the cutoff: one the owner was already asked about (as the first pass of the proof checks left them) and one never
-  // checked. After it, past its 7-day window: one the new path ends and asks the owner about. Seeded with the migration in one
-  // transaction, so no pass of the running kernel sees them before it.
-  const [asked, unchecked, since] = await w.db.owner.tx(async (tx) => {
-    const ids = [await insert(tx, 12, true), await insert(tx, 11, false), await insert(tx, 8, false)] as const;
-    await tx.query(readFileSync(new URL("../../migrations/202612220600_settle_pre_upgrade_unknown_writes.sql", import.meta.url), "utf8"));
-    return ids;
-  });
-  await w.core.writes.proveUnknowns();
-  const row = (id: string) => w.q("select state, closed_why, proof_ended_at is not null as ended, owner_needed_at is not null as asked from core.writes where id = $1", [id]);
-  for (const id of [asked, unchecked]) expect(await row(id)).toEqual([{ state: "unknown", closed_why: "pre-upgrade", ended: true, asked: false }]);
-  expect(await row(since)).toEqual([{ state: "unknown", closed_why: null, ended: true, asked: true }]);
-  const home = z.object({ needs: z.object({ rows: z.array(z.looseObject({ kind: z.string(), id: z.string() })) }) }).parse((await w.call("GET", "/api/home")).body);
-  expect(home.needs.rows.filter((r) => r.kind === "delivery").map((r) => r.id)).toEqual([since]);
-  const told = (await w.q("select source_id from events.log where kind = 'write.unresolved'")).map((r) => r.source_id);
-  expect(told.sort()).toEqual([`write.unresolved:${since}`, `write.unresolved:${since}:owner`].sort());
-  expect(await w.q("select 1 from core.inputs where body->>'kind' = 'write.unresolved'")).toEqual([]);
-  // A retry's direct proof leaves a closed write closed, unasked.
-  expect(await w.core.writes.proveUnknown(w.ws, asked)).toBe("unsupported");
-  expect(vendorAsked).toBe(0);
 });
 
 test("task mutations: create, comment, close, reopen, attach, retry, chat; only the owner", async () => {

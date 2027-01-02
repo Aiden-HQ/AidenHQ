@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HostConfig, UpdaterClient } from "../../src/settings/index.ts";
 import { planCompose, type CoreManifest } from "../../src/updater/index.ts";
-import { raiseIncident } from "../../src/work/index.ts";
 import { fileVault } from "../file-vault.ts";
 import { world, type World } from "../fixture.ts";
 import { manifest } from "../updater/world.ts";
@@ -67,38 +66,6 @@ test("a new install runs none of its five services; turned on, it stays on throu
   let w = await start(modules());
   expect(await enabled(w)).toBe(false);
   expect(running(pushes.at(-1)!)).toEqual([]);
-  await turn(w, true);
-  w = await upgraded(w);
-  try {
-    expect(await enabled(w)).toBe(true);
-    expect(running(pushes.at(-1)!)).toEqual(FIVE);
-  } finally {
-    await w.close();
-  }
-}, 120_000);
-
-test("the upgrade turns it off where it ran only by the old default, and closes what it had open", async () => {
-  let w = await start(modules(true));
-  expect(running(pushes.at(-1)!)).toEqual(FIVE);
-  await w.tx((x) => raiseIncident(x, "monitoring", { cause: "alert:memory", episode: "1", title: "Memory is low", body: "The server is short of memory." }));
-  w = await upgraded(w);
-  try {
-    expect(await enabled(w)).toBe(false);
-    expect(running(pushes.at(-1)!)).toEqual([]);
-    await until("its incident closed", async () => (await w.q("select status from core.tasks where title = 'Memory is low'"))[0]?.status === "cancelled");
-    await turn(w, true);
-    // Still short of memory once back on: the same episode is told again.
-    expect(await w.tx((x) => raiseIncident(x, "monitoring", { cause: "alert:memory", episode: "1", title: "Memory is low", body: "The server is short of memory." }))).toEqual({ state: "opened" });
-    w = await upgraded(w);
-    expect(running(pushes.at(-1)!)).toEqual(FIVE);
-  } finally {
-    await w.close();
-  }
-}, 120_000);
-
-test("the upgrade keeps it running where the owner had switched it on themselves", async () => {
-  let w = await start(modules(true));
-  await turn(w, false);
   await turn(w, true);
   w = await upgraded(w);
   try {

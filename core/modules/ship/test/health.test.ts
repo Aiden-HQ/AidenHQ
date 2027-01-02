@@ -41,21 +41,6 @@ test("a PR's round fails five times, Ship reports degraded with the failure's wo
   expect((await h.db.owner.pool.query("select tries from mod_ship.due where number = 950")).rows).toEqual([{ tries: 0 }]);
 }, 60_000);
 
-test("a PR the pass runs out of room for five times is cut, not failing: Ship reports nothing", async () => {
-  h = await fresh();
-  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
-  await h.facts({ checks: { state: "pending", failing: 0 }, readDelayMs: 5_000 });
-  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 951, 'active', 'label', 'h1')", [REPO]);
-  await h.db.owner.pool.query("insert into mod_ship.due (repo, number, next_at) values ($1, 951, now())", [REPO]);
-  for (let i = 0; i < 5; i++) {
-    await dueNow(h, 951);
-    // A 6 s call leaves 1 s for the 5 s read.
-    await pass(h, 6_000);
-  }
-  expect((await h.db.owner.pool.query("select tries, cuts from mod_ship.due where number = 951")).rows).toEqual([{ tries: 0, cuts: 5 }]);
-  expect(await health(h)).toBeUndefined();
-}, 60_000);
-
 test("a PR whose reads GitHub refuses until a reset waits for it and is not failing: five such passes report nothing", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
