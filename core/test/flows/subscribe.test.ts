@@ -2492,7 +2492,7 @@ test("a module reads task ends by number and enqueues to an agent's standing tas
     // A deferred batch (the routine busy with a delivery or slot) hands its events again; its effects commit once, by key.
     const seen = [...new Map(s.handled.flat().filter((e) => e.kind === "task.done").map((e) => [e.position, e])).values()];
     expect(seen.map((e) => [e.kind, e.taskId])).toEqual([["task.done", t]]);
-    const done = { number: n, data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] };
+    const done = { number: n, data: { scheduled: false, holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] };
     expect(seen[0]?.body).toEqual(done);
     expect((await s.w.q("select body from events.log where kind = 'task.created' and task_id = $1", [t])).map((e) => e.body)).toEqual([{ number: n, markers: [], labels: [], filings: [] }]);
     const inputs = await s.w.q("select body from core.inputs where task_id = $1 and key like 'sub:%'", [await r.task()]);
@@ -3074,7 +3074,7 @@ test("the router advances over a no-op burst in bulk, and a module receives the 
         kind: "task.done",
         actor: { kind: "system" },
         taskId: task,
-        body: { number: 1, data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] },
+        body: { number: 1, data: { scheduled: false, holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] },
       });
     });
     const head = BigInt(String((await h.w.q("select position from events.heads"))[0]?.position));
