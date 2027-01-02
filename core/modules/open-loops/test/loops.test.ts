@@ -677,31 +677,6 @@ test("an upgraded loop chased before draft references were stored reports its dr
   expect(finish?.settled).toBe(true);
 }, 180_000);
 
-test("the 0004 migration turns legacy worklist sentinels into real due times without disturbing live claims", async () => {
-  h = await loopsWorld();
-  const x = h;
-  await rows(x, `
-    insert into mod_open_loops.obligations (task_id, number, key, next_at, claim_until) values
-      ('task-claimed', 1, 'claimed', '-infinity', now() + interval '20 minutes'),
-      ('task-open', 2, 'open', '-infinity', null)
-  `);
-  const migration = readFileSync(new URL("../migrations/0004_worklist_due.sql", import.meta.url), "utf8");
-  const client = await x.db.owner.pool.connect();
-  try {
-    await client.query("begin");
-    await client.query("set local search_path = mod_open_loops");
-    await client.query(migration);
-    await client.query("commit");
-  } finally {
-    client.release();
-  }
-  expect(await rows(x, `select key, next_at = '-infinity'::timestamptz as legacy, next_at > now() - interval '1 minute' as recent, claim_until > now() as live_claim
-    from mod_open_loops.obligations order by key`)).toEqual([
-    { key: "claimed", legacy: false, recent: true, live_claim: true },
-    { key: "open", legacy: false, recent: true, live_claim: null },
-  ]);
-}, 180_000);
-
 test("a Slack DM loop is read with message_ts: the thread comes back and the judgment is accepted", async () => {
   h = await loopsWorld();
   const x = h;

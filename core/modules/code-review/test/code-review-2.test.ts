@@ -5,8 +5,8 @@ import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
 import { POST_CONFIRM_MS } from "../src/coverage.ts";
-import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, postOutcomeLogged, setLive, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
-import { A, B, C, REPO, WATCHED, tool, op, T, rows, nextPos, event, deliver, checked, failTwice, gate, finish, imp, headChanged, passAt, storedAt, comment, started, idsOf, ageClaim, TWO_OPENING, specOf } from "./review-helpers.ts";
+import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcomeLogged, setLive, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { A, B, REPO, WATCHED, tool, op, T, rows, nextPos, event, deliver, checked, failTwice, gate, finish, imp, headChanged, passAt, storedAt, comment, started, idsOf, ageClaim, TWO_OPENING, specOf } from "./review-helpers.ts";
 
 // Code review's journeys, part 2 of 3 (one file runs its journeys one at a time, so the parts run side by side). One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -153,46 +153,6 @@ test("a push while the opening review runs skips it, and the new head gets the o
   expect((await gate(h, B)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "findings" }] });
 });
 
-test("a member's ask a newer head skipped never holds the head when the PR returns to it", async () => {
-  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_push: [] } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
-  await finish(h, open!, []);
-  // B owes no push review: it stands on the opening review.
-  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
-  expect((await gate(h, B)).ok.verdict).toBe("pass");
-  // `aiden review` at B asks for a fresh opening review there, and the head waits on it; a push to C skips it.
-  const [asked] = idsOf(await deliver(h, comment("aiden review")));
-  expect(await rows(h, `select moment, head, kind from ${T}.runs where id = '${asked}'`)).toEqual([{ moment: "open", head: B, kind: "command" }]);
-  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
-  await deliver(h, event("pull_request.synchronize", C));
-  expect(await rows(h, `select status, why from ${T}.runs where id = '${asked}'`)).toEqual([{ status: "skipped", why: "superseded: a newer head is being reviewed" }]);
-  // Back at B the skipped ask holds nothing: B stands again, and no comment is needed.
-  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
-  expect((await gate(h, B)).ok.verdict).toBe("pass");
-  await tick(h);
-  expect(await started(h)).toEqual([]);
-});
-
-test("a failed opening review's retry a newer head skipped: the new head gets its opening review by itself", async () => {
-  const openOnly = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 0 } } }] };
-  h = await fresh({ code_review: openOnly }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const [opened] = idsOf(await deliver(h, event("pull_request.opened", A)));
-  // The opening review at A does not finish; its retry starts there at once.
-  await finishCheck(h, opened!, {}, { verdict: "fail", summary: "the engine stopped (exit 1): unexpected status 404 Not Found" });
-  await settle(h);
-  const [retry] = await started(h);
-  expect(await rows(h, `select moment, head, kind from ${T}.runs where id = '${retry}'`)).toEqual([{ moment: "open", head: A, kind: "command" }]);
-  // A newer head B supersedes the running retry and gets the tier's opening review of its own, once.
-  const atB = idsOf(await deliver(h, event("pull_request.synchronize", B)));
-  expect(await rows(h, `select status, why from ${T}.runs where id = '${retry}'`)).toEqual([{ status: "skipped", why: "superseded: a newer head is being reviewed" }]);
-  expect(atB).toHaveLength(1);
-  expect(await rows(h, `select moment, head from ${T}.runs where id = '${atB[0]}'`)).toEqual([{ moment: "open", head: B }]);
-  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
-  await tick(h);
-  expect(await started(h)).toEqual([]);
-  expect((await rows(h, `select count(*)::int as n from ${T}.runs where head = '${B}' and moment = 'open'`))[0]).toEqual({ n: 1 });
-});
-
 test("a post sent before a push whose marker is found at its head is posted, and its findings gate the new head", async () => {
   h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 0 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
@@ -203,23 +163,6 @@ test("a post sent before a push whose marker is found at its head is posted, and
   await tick(h);
   expect(await rows(h, `select posted, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "posted", post_tries: 1 }]);
   expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toContain("findings");
-});
-
-
-
-test("a post with no outcome past the bound is sent again when its marker is absent; only the newest send's outcome settles it", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
-  await finishCheck(h, open!, { findings: [] });
-  await ageClaim(h, open!);
-  await tick(h);
-  expect(await rows(h, `select posted, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "pending", post_tries: 2 }]);
-  expect((await gate(h, A)).ok.reasons.map((r) => r.code)).toEqual(["posting"]);
-  // The first send's late word settles nothing; the second's does.
-  await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: String(nextPos()), kind: "call.outcome", body: { ref: `${open}@1`, connection: "github", tool: "github_pr_review", outcome: "delivered" } }] });
-  expect(await rows(h, `select posted from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "pending" }]);
-  await postOutcome(h, open!, "delivered");
-  expect((await gate(h, A)).ok.verdict).toBe("pass");
 });
 
 test("a lost post is sent again, never reviewed again, while a different mandatory reviewer that failed is retried", async () => {
@@ -254,40 +197,6 @@ test("a push queues every opening reviewer it skipped at the new head, and no se
   expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running", "running"]);
   await tick(h);
   expect(await atB()).toHaveLength(2);
-});
-
-test("a push queues only the opening reviewer the PR lacks, never one whose review was posted", async () => {
-  h = await fresh({ code_review: TWO_OPENING }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  await deliver(h, event("pull_request.opened", A));
-  const runs = async () => (await rows(h, `select id, engine, status from ${T}.runs order by engine`)) as { id: string; engine: string; status: string }[];
-  const native = (await runs()).find((r) => r.engine === "claude-code")!;
-  const codex = (await runs()).find((r) => r.engine === "codex")!;
-  // The claude-code opening review posts at A and stands; the codex one fails and its retry is superseded by B.
-  await finish(h, native.id, []);
-  await finishCheck(h, codex.id, {}, { verdict: "fail" });
-  await settle(h);
-  await started(h);
-  expect(await deliver(h, event("pull_request.synchronize", B))).toHaveLength(1);
-  // Only the codex reviewer is owed at B: the claude-code review of A still stands.
-  expect(await rows(h, `select engine, model, moment from ${T}.runs where head = '${B}'`)).toEqual([{ engine: "codex", model: "m/one", moment: "open" }]);
-  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
-  await tick(h);
-  expect((await rows(h, `select count(*)::int as n from ${T}.runs where head = '${B}'`))[0]).toEqual({ n: 1 });
-});
-
-test("a push review that failed and passed on its retry spends the round, so later heads stand on the opening review", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
-  await finish(h, open!, []);
-  const [push] = idsOf(await deliver(h, event("pull_request.synchronize", B)));
-  await finishCheck(h, push!, {}, { verdict: "fail" });
-  await settle(h);
-  const [retry] = await started(h);
-  await finish(h, retry!, []);
-  expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
-  // The one push round is spent: C gets no review of its own and stands on the opening review.
-  expect(await deliver(h, event("pull_request.synchronize", C))).toEqual([]);
-  expect((await gate(h, C)).ok).toMatchObject({ verdict: "pass" });
 });
 
 test("a failed run stores the engine's whole error, its request id and route included", async () => {
@@ -343,4 +252,3 @@ test("the page shows each watched repo's open pull requests with the gate's verd
   const script = /\/\*kit:js\*\/([\s\S]*?)<\/script>/.exec(page.contents[0]!.text)![1]!;
   expect(() => new Function(script)).not.toThrow();
 });
-

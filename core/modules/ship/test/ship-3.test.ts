@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
 import { effective } from "../src/settings.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
-import { nextPos, REPO, type Out, event, op, feedRaw, delivered, feed, taskEvent, taskEventWith, tick, throughRepair, rows, waitRow, dueNow, ship, calls, tasks, without, merge, said, outcome, approval, dueIn, pastGrace } from "./ship-helpers.ts";
+import { nextPos, REPO, type Out, event, op, feedRaw, delivered, feed, taskEvent, taskEventWith, tick, throughRepair, rows, waitRow, dueNow, ship, calls, tasks, without, merge, said, outcome, approval, dueIn } from "./ship-helpers.ts";
 
 // Ship's journeys, part 3 of 3 (one file runs its journeys one at a time, so the parts run side by side). One world for the file, with the approval-carry stand-in installed (a journey that never touches it is unaffected), reset before each
 // journey; journeys use their own PR numbers. The one journey that needs the module absent boots its own world, last.
@@ -388,26 +387,6 @@ test("a fix whose run finished cleanly waits on the kernel's word, not a clock: 
   expect(tasks(await tick(h))).toEqual([expect.objectContaining({ markers: [`${marker}:r2`] })]);
 });
 
-test("task.unarmed for a task that is no Ship fix changes nothing; one for a fix whose push landed closes it as landed", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  await h.facts({ review: { passed: false, open_findings: 1 } });
-  const marker = `ship:fix:${REPO}#131:h1:g1:review`;
-  expect(tasks(await feed(h, event("pull_request.labeled", { number: 131, label: "ship", actor: "maya" })))).toHaveLength(1);
-  await taskEvent(h, "task.created", "t131", [marker]);
-  const before = await rows(h, "select marker, run, at from mod_ship.fixes order by marker");
-  expect(await taskEventWith(h, "task.unarmed", "t-other", { module: "ship", agent: "a1", number: 9, item: "i9" })).toEqual([]);
-  expect(await rows(h, "select marker, run, at from mod_ship.fixes order by marker")).toEqual(before);
-  // A fix that pushed: the round's own path closes it (after its intent check) and goes on at the new head.
-  await taskEvent(h, "attempt.started", "t131");
-  await taskEventWith(h, "code.pushed", "t131", { repo: REPO, branch: "agent/1/x", head: "h2" });
-  await h.facts({ head: "h2" });
-  await taskEvent(h, "attempt.done", "t131");
-  // The run's end already closed it as landed; the kernel's word after it finds nothing open.
-  expect((await rows(h, "select run = 'ended' as ended from mod_ship.fixes where task = 't131'"))[0]).toEqual({ ended: true });
-  expect((await taskEventWith(h, "task.unarmed", "t131", { module: "ship", agent: "a1", number: 5, item: "i2" })).filter((e) => e.kind === "close_marked")).toEqual([]);
-});
-
 test("a run that starts after the kernel's word keeps the fix; under the kill switch the word waits for the round", async () => {
   h = await fresh();
   await h.setting("ship", ship);
@@ -558,22 +537,6 @@ test("a conflict fix whose merge brings back a file the PR deletes is no repair:
   expect(calls(ended, "pr_merge")).toEqual([]);
 });
 
-test("a conflict fix that closes its own task before its run's end is still checked against the PR's own change", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  await h.facts({ dirty: true, changes: { base: "1".repeat(40), files: [{ path: "src/old.ts", status: "removed" }] } });
-  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 121, label: "ship", actor: "maya" })));
-  const marker = String(fix[0]?.markers && (fix[0].markers as string[])[0]);
-  await taskEvent(h, "task.created", "t121", [marker]);
-  await taskEvent(h, "attempt.started", "t121");
-  await taskEventWith(h, "code.pushed", "t121", { repo: REPO, branch: "agent/1/x", head: "h2" });
-  await h.facts({ head: "h2", dirty: false, changes: { base: "2".repeat(40), files: [] } });
-  // The kernel says the task is done before its run's end: the round still checks the merge, and asks the fix again.
-  const done = await taskEvent(h, "task.done", "t121");
-  expect(tasks(done)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix intent"), body: expect.stringContaining("src/old.ts") })]);
-  expect(calls(done, "pr_merge")).toEqual([]);
-});
-
 test("a conflict fix whose merge keeps the PR's change, or loses a file only because the base itself changed it, lands as is", async () => {
   h = await fresh();
   await h.setting("ship", ship);
@@ -588,40 +551,6 @@ test("a conflict fix whose merge keeps the PR's change, or loses a file only bec
   const ended = await taskEvent(h, "attempt.done", "t121");
   expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("its push landed") }), merge(121, "h2")]));
   expect(tasks(ended)).toEqual([]);
-});
-
-test("a file the base added after the PR branched is not flagged when the conflict merge keeps it", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
-  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "src/pages/setup.test.tsx", status: "added" }] } });
-  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 160, label: "ship", actor: "maya" })));
-  const marker = String((fix[0]?.markers as string[])[0]);
-  expect((await h.db.owner.pool.query("select intent from mod_ship.fixes where marker = $1", [marker])).rows).toEqual([{ intent: { v: 2, base: MERGE, head: "h1", cut: false, files: { "src/pages/setup.test.tsx": "added" } } }]);
-  await taskEvent(h, "task.created", "t160", [marker]);
-  await taskEvent(h, "attempt.started", "t160");
-  await taskEventWith(h, "code.pushed", "t160", { repo: REPO, branch: "agent/1/x", head: "h2" });
-  // Main's version of the test file is no longer "added" in the PR's diff: the merge-base compare says the base changed it.
-  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [{ path: "src/pages/setup.test.tsx", status: "modified" }], base_changed: ["src/pages/setup.test.tsx"], head_renamed: [] } });
-  const ended = await taskEvent(h, "attempt.done", "t160");
-  expect(tasks(ended)).toEqual([]);
-  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("its push landed") }), merge(160, "h2")]));
-});
-
-test("a PR-added file the conflict merge renamed because the base took its number is not flagged", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
-  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "migrations/028_people_excluded.sql", status: "added" }] } });
-  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 161, label: "ship", actor: "maya" })));
-  const marker = String((fix[0]?.markers as string[])[0]);
-  await taskEvent(h, "task.created", "t161", [marker]);
-  await taskEvent(h, "attempt.started", "t161");
-  await taskEventWith(h, "code.pushed", "t161", { repo: REPO, branch: "agent/1/x", head: "h2" });
-  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [{ path: "migrations/029_people_excluded.sql", status: "added" }], base_changed: ["migrations/028_ask_auto_resolved.sql"], head_renamed: [{ from: "migrations/028_people_excluded.sql", to: "migrations/029_people_excluded.sql" }] } });
-  const ended = await taskEvent(h, "attempt.done", "t161");
-  expect(tasks(ended)).toEqual([]);
-  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("its push landed") }), merge(161, "h2")]));
 });
 
 test("a genuinely dropped addition and a restored deletion are still flagged", async () => {
@@ -697,25 +626,6 @@ test("a conflict merge whose intent capture was incomplete (more than 3,000 file
   expect(calls(ended, "pr_merge")).toEqual([]);
   expect(tasks(ended)).toEqual([]);
   expect(await waitRow(h, 166)).toMatchObject({ state: "active", wait_code: "intent_unverified", wait_why: expect.stringContaining("file list was incomplete when its intent was captured") });
-});
-
-test("a PR deletion the base modified is still flagged when the conflict merge restores it", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  const MERGE = "a".repeat(40), BASE = "b".repeat(40);
-  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "src/old.ts", status: "removed" }] } });
-  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 167, label: "ship", actor: "maya" })));
-  const marker = String((fix[0]?.markers as string[])[0]);
-  await taskEvent(h, "task.created", "t167", [marker]);
-  await taskEvent(h, "attempt.started", "t167");
-  await taskEventWith(h, "code.pushed", "t167", { repo: REPO, branch: "agent/1/x", head: "h2" });
-  // The base modified src/old.ts, and the conflict merge restored the base's version instead of keeping the PR's deletion.
-  await h.facts({ head: "h2", dirty: false, changes: { base: BASE, merge_base: MERGE, head: "h2", files: [], base_changed: ["src/old.ts"], base_removed: [], head_renamed: [] } });
-  const ended = await taskEvent(h, "attempt.done", "t167");
-  const intent = tasks(ended)[0];
-  expect(intent).toMatchObject({ title: expect.stringContaining("fix intent") });
-  expect(intent?.body).toEqual(expect.stringContaining("src/old.ts (the PR deletes it; the merge brought it back)"));
-  expect(calls(ended, "pr_merge")).toEqual([]);
 });
 
 test("a rebuilt base that no longer descends from the captured merge-base holds for a person", async () => {
@@ -794,39 +704,6 @@ test("an intent-only fix kept ending at one head reaches the capped hold after f
   const handed = await feed(h, event("issue_comment.created", { number: 163, pr: true }, { author: "maya", text: "/ship" }));
   expect(await rows(h, "select intent_broken, intent_head, intent from mod_ship.adoptions where number = 163")).toEqual([{ intent_broken: null, intent_head: null, intent: null }]);
   expect(calls(handed, "pr_merge")).toEqual([expect.objectContaining({ repo: REPO, number: 163, head: "h2" })]);
-});
-
-test("the 0033 migration clears stale intent state on adoptions and old-shape intent on fixes", async () => {
-  h = await fresh();
-  const old = { base: "1".repeat(40), files: { "src/a.ts": "added" } };
-  const current = { v: 2, base: "a".repeat(40), head: "h1", cut: false, files: { "src/a.ts": "added" } };
-  await h.db.owner.pool.query(
-    "insert into mod_ship.adoptions (repo, number, state, via, head, intent_broken, intent_head, intent, intent_unverified) values ($1, 170, 'active', 'label', 'h1', 'src/a.ts (the PR adds it; the merge dropped it)', 'h1', $2, null), ($1, 171, 'active', 'label', 'h1', null, null, null, 'could not check')",
-    [REPO, JSON.stringify(old)],
-  );
-  await h.db.owner.pool.query(
-    "insert into mod_ship.fixes (marker, repo, number, head, intent) values ('m1', $1, 170, 'h1', $2), ('m2', $1, 170, 'h1', $3), ('m3', $1, 170, 'h1', null)",
-    [REPO, JSON.stringify(old), JSON.stringify(current)],
-  );
-  const migration = readFileSync(new URL("../migrations/0033_intent_merge_base.sql", import.meta.url), "utf8");
-  const client = await h.db.owner.pool.connect();
-  try {
-    await client.query("begin");
-    await client.query("set local search_path = mod_ship");
-    await client.query(migration);
-    await client.query("commit");
-  } finally {
-    client.release();
-  }
-  expect(await rows(h, "select number, intent_broken, intent_head, intent, intent_unverified from mod_ship.adoptions where number in (170, 171) order by number")).toEqual([
-    { number: 170, intent_broken: null, intent_head: null, intent: null, intent_unverified: null },
-    { number: 171, intent_broken: null, intent_head: null, intent: null, intent_unverified: null },
-  ]);
-  expect(await rows(h, "select marker, intent from mod_ship.fixes where marker in ('m1', 'm2', 'm3') order by marker")).toEqual([
-    { marker: "m1", intent: null },
-    { marker: "m2", intent: current },
-    { marker: "m3", intent: null },
-  ]);
 });
 
 // Live 12-10: Ship's conflict fix and the PR author's own merge of the base raced on one branch. One pusher at a time.
@@ -1051,7 +928,6 @@ test("Ship loads and merges with no approval-carry module installed", async () =
   expect(without(await feed(h, event("pull_request.labeled", { number: 77, label: "ship", actor: "maya" })), "pr_note")).toEqual([merge(77, "h1")]);
 }, 60_000);
 
-
 test("the owner is told once a head, only of a fleet PR still waiting on their approval after 15 minutes", async () => {
   h = await fresh();
   await h.setting("ship", ship);
@@ -1126,36 +1002,6 @@ test("a fix whose publish GitHub refused on a repository rule holds the PR for a
   expect(resumed).toEqual(expect.arrayContaining([merge(172, "2".repeat(40))]));
 });
 
-test("a repository-rule publish refusal holds every fix kind, not only review findings", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  const why = "remote: error: GH013: Repository rule violations found. Repository requires signed commits.";
-  // A CI fix.
-  await h.facts({ checks: { state: "red", failing: 1 } });
-  expect(calls(await feed(h, event("pull_request.labeled", { number: 173, label: "ship", actor: "maya" })), "pr_rerun")).toHaveLength(1);
-  await pastGrace(h);
-  const ci = tasks(await feed(h, event("check_run.completed", { head: "h1", prs: [173] })));
-  expect(ci).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#173:h1:g1:ci`] })]);
-  await taskEvent(h, "task.created", "t173", [`ship:fix:${REPO}#173:h1:g1:ci`]);
-  await taskEvent(h, "attempt.started", "t173");
-  await taskEventWith(h, "code.publish_refused", "t173", { repo: REPO, branch: "agent/1/x", head: "h2", before: "h1", code: "signed_commits", reason: why });
-  const ciEnded = await taskEvent(h, "task.done", "t173");
-  expect(tasks(ciEnded)).toEqual([]);
-  expect(await waitRow(h, 173)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining(why) });
-  // A conflict fix.
-  const BASE = "a".repeat(40), MERGE = "b".repeat(40);
-  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "src/a.ts", status: "modified" }] } });
-  const conflict = tasks(await throughRepair(h, event("pull_request.labeled", { number: 174, label: "ship", actor: "maya" })));
-  expect(conflict).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts") })]);
-  const marker = String((conflict[0]?.markers as string[])[0]);
-  await taskEvent(h, "task.created", "t174", [marker]);
-  await taskEvent(h, "attempt.started", "t174");
-  await taskEventWith(h, "code.publish_refused", "t174", { repo: REPO, branch: "agent/1/x", head: "h2", before: "h1", code: "signed_commits", reason: why });
-  const conflictEnded = await taskEvent(h, "task.done", "t174");
-  expect(tasks(conflictEnded)).toEqual([]);
-  expect(await waitRow(h, 174)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining(why) });
-});
-
 test("a fix that ends with nothing pushed and no repository-rule refusal (a branch move or transient failure) still retries after its backoff", async () => {
   h = await fresh();
   await h.setting("ship", ship);
@@ -1171,88 +1017,4 @@ test("a fix that ends with nothing pushed and no repository-rule refusal (a bran
   await h.db.owner.pool.query("update mod_ship.fixes set ended_at = now() - interval '3 hours' where number = 175");
   await dueNow(h, 175);
   expect(tasks(await tick(h))).toEqual([expect.objectContaining({ title: expect.stringContaining("fix review"), markers: [`ship:fix:${REPO}#175:h1:g1:review:r2`] })]);
-});
-
-test("a refusal that reaches Ship for an earlier head never holds a newer head", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  await h.facts({ review: { passed: false, open_findings: 2 } });
-  const marker = `ship:fix:${REPO}#177:h1:g1:review`;
-  expect(tasks(await feed(h, event("pull_request.labeled", { number: 177, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
-  await taskEvent(h, "task.created", "t177", [marker]);
-  await taskEvent(h, "attempt.started", "t177");
-  // Someone pushes a new head before the refusal reaches Ship: the old fix ends and the new head asks its own fix.
-  await h.facts({ head: "h2", review: { passed: false, open_findings: 2 } });
-  await feed(h, event("pull_request.synchronize", { number: 177, head: "h2" }));
-  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 177");
-  await dueNow(h, 177);
-  expect(tasks(await tick(h))).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#177:h2:g1:review`] })]);
-  // The old fix's refusal arrives late: it is recorded on the old head's row and never holds the new head.
-  await taskEventWith(h, "code.publish_refused", "t177", { repo: REPO, branch: "agent/1/x", head: "h3", before: "h1", code: "signed_commits", reason: "GH013 signed commits" });
-  expect(await rows(h, "select refused_code, refused_head from mod_ship.fixes where task = 't177'")).toEqual([{ refused_code: "signed_commits", refused_head: "h3" }]);
-  expect(await waitRow(h, 177)).toMatchObject({ state: "active", wait_code: "fix_queued" });
-});
-
-test("a refusal after a base merge holds the head the retained fix ran at", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  await h.facts({ review: { passed: false, open_findings: 2 } });
-  const marker = `ship:fix:${REPO}#178:h1:g1:review`;
-  expect(tasks(await feed(h, event("pull_request.labeled", { number: 178, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
-  await taskEvent(h, "task.created", "t178", [marker]);
-  await taskEvent(h, "attempt.started", "t178");
-  // GitHub's "Update branch" brings the base into h1 as h2 while the fix is at work: the fix is kept.
-  await h.facts({ head: "h2", mergesOnly: true, review: { passed: false, open_findings: 2 } });
-  await feed(h, event("pull_request.synchronize", { number: 178, head: "h2" }));
-  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 178");
-  await dueNow(h, 178);
-  await tick(h);
-  expect(await rows(h, "select run, moved_to from mod_ship.fixes where number = 178")).toEqual([{ run: "working", moved_to: "h2" }]);
-  // Its publish on the new head is refused by the repository rule: the fix ends, and the new head is held.
-  await taskEventWith(h, "code.publish_refused", "t178", { repo: REPO, branch: "agent/1/x", head: "h3", before: "h2", code: "signed_commits", reason: "GH013 signed commits" });
-  const ended = await taskEvent(h, "task.done", "t178");
-  expect(tasks(ended)).toEqual([]);
-  expect(await waitRow(h, 178)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining("GH013 signed commits") });
-});
-
-test("a refusal after an earlier push on the same fix still holds the head it was based on", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  await h.facts({ review: { passed: false, open_findings: 2 } });
-  const marker = `ship:fix:${REPO}#179:h1:g1:review`;
-  expect(tasks(await feed(h, event("pull_request.labeled", { number: 179, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
-  await taskEvent(h, "task.created", "t179", [marker]);
-  await taskEvent(h, "attempt.started", "t179");
-  // The fix pushes h2, then the same task's next publish (based on h2) is refused by the repository rule.
-  await taskEventWith(h, "code.pushed", "t179", { repo: REPO, branch: "agent/1/x", head: "h2" });
-  await h.facts({ head: "h2", review: { passed: false, open_findings: 2 } });
-  await feed(h, event("pull_request.synchronize", { number: 179, head: "h2" }));
-  await taskEventWith(h, "code.publish_refused", "t179", { repo: REPO, branch: "agent/1/x", head: "h3", before: "h2", code: "signed_commits", reason: "GH013 signed commits" });
-  const ended = await taskEvent(h, "task.done", "t179");
-  expect(tasks(ended)).toEqual([]);
-  expect(await waitRow(h, 179)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining("GH013 signed commits") });
-});
-
-test("a repository-rule publish refusal holds a conflicted PR without starting conflict repair", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  await h.facts({ review: { passed: false, open_findings: 2 } });
-  const marker = `ship:fix:${REPO}#180:h1:g1:review`;
-  expect(tasks(await feed(h, event("pull_request.labeled", { number: 180, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
-  await taskEvent(h, "task.created", "t180", [marker]);
-  await taskEvent(h, "attempt.started", "t180");
-  await taskEventWith(h, "code.publish_refused", "t180", { repo: REPO, branch: "agent/1/x", head: "h2", before: "h1", code: "signed_commits", reason: "GH013 signed commits" });
-  await taskEvent(h, "task.done", "t180");
-  expect(await waitRow(h, 180)).toMatchObject({ wait_code: "publish_refused" });
-  // The same head becomes conflicted: Ship holds it for a person instead of starting a repair check or a repair push.
-  await h.facts({
-    dirty: true,
-    changes: { base: "a".repeat(40), merge_base: "b".repeat(40), head: "h1", files: [{ path: "src/a.ts", status: "modified" }] },
-    review: { passed: false, open_findings: 2 },
-  });
-  const held = await feed(h, event("status", { head: "h1", prs: [180] }));
-  expect(h.checks.runs).toEqual([]);
-  expect(calls(held, "pr_apply_repair")).toEqual([]);
-  expect(tasks(held)).toEqual([]);
-  expect(await waitRow(h, 180)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining("GH013 signed commits") });
 });

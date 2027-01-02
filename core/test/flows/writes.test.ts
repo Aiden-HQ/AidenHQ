@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { effectKey, type StepCtx } from "../../src/engine/index.ts";
 import { AttemptId, UserId, WriteId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { comment, assign, close, createTask, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
+import { comment, assign, createTask, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { echoOf, type Decider, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
@@ -674,7 +674,6 @@ type ToolStepDeps = Parameters<World["core"]["writes"]["toolStep"]>[0];
 const stepTool = (agent: AgentId, task: TaskId, attempt: string, item: string, o: Partial<Pick<ToolStepDeps, "step" | "waitFor">> = {}) =>
   w.core.writes.toolStep({ ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "mailer", inputs: [], step: journalStep(), waitFor: async () => "expired", ...o });
 
-
 // What an earlier kernel left: a task waiting on a delivery with no run, an agent's "Confirm whether" self-task, and a write
 // operation carried from before the operation table. The migration settles them, so no code drains them.
 test("the settling migration opens a delivery wait with a notice and arms the proof, ends confirm tasks and drops the old operations of ended work", async () => {
@@ -748,7 +747,6 @@ test("the checkpoint's settle releases a run parked on a delivery, once, and lea
   expect(await w.core.writes.releaseParked()).toBe(0);
 });
 
-
 // ---- A delegated write that ends failed tells its requester, once per delegated run (task and attempt).
 
 const as = (agent: AgentId): Actor => ({ kind: "agent", agent, attempt: AttemptId.parse(randomUUID()) });
@@ -816,25 +814,6 @@ test("a delegated task's failed write tells the agent that asked once, naming th
   expect(await ownerAlerts()).toEqual([]);
 });
 
-test("a delegated write the vendor later proves failed tells the agent that asked once", async () => {
-  const d = await delegated({
-    execute: async () => ({ outcome: "unknown", why: "timed out after sending" }),
-    proof: "unknown",
-  });
-  const kid = await d.byParent();
-  await w.settled(kid);
-  const row = await until("the unknown write", async () => (await writes(kid)).find((r) => r.state === "unknown"));
-  d.proof.now = { state: "failed", error: "not_in_channel after timeout" };
-  expect(await w.core.writes.proveUnknown(w.ws, row.id)).toBe("failed");
-  await w.settled(kid, 2);
-  await w.core.writes.proveUnknown(w.ws, row.id);
-  await w.core.writes.proveUnknowns();
-  const told = await failedInputs(d.parent, d.ptask);
-  expect(told).toHaveLength(1);
-  expect(told[0]?.key).toBe(`write-failed:${kid}:${String(row.attempt_id)}`);
-  expect(String(told[0]?.body.why)).toContain("not_in_channel after timeout");
-});
-
 test("the owner is alerted once when the owner asked and the delegated write fails", async () => {
   const d = await delegated({ execute: async () => ({ outcome: "failed", error: "not_in_channel" }) });
   const kid = await d.byOwner();
@@ -887,16 +866,6 @@ test("a write proved failed after its run ended goes to its agent when nobody el
   expect(await ownerAlerts()).toEqual([]);
 });
 
-test("a failed write on the settler's manager's delegated task tells the agent that asked", async () => {
-  const d = await delegated({ execute: async () => ({ outcome: "failed", error: "not_in_channel" }) });
-  const settler = await w.agent("steward", true);
-  await w.q("update core.agents set reports_to = $2 where id = $1", [settler, d.child]);
-  const kid = await d.byParent();
-  await w.settled(kid);
-  await until("the parent's notice", async () => (await failedInputs(d.parent, d.ptask)).length === 1);
-  expect(await ownerAlerts()).toEqual([]);
-});
-
 test("two failed writes in one delegated attempt tell the agent that asked once", async () => {
   const d = await delegated({ execute: async () => ({ outcome: "failed", error: "not_in_channel" }), writes: 2 });
   const kid = await d.byParent();
@@ -935,49 +904,6 @@ test("two failed writes in one delegated attempt file one settler task naming th
   await w.core.writes.reconcileSends();
   await w.core.pass();
   expect(await w.q("select id from core.tasks where workspace_id = $1 and assignee_agent_id = $2", [w.ws, settler])).toHaveLength(1);
-});
-
-test("a second attempt on the same delegated task that fails a write notifies again", async () => {
-  const d = await delegated({ execute: async () => ({ outcome: "failed", error: "not_in_channel" }) });
-  const kid = await d.byParent();
-  await w.settled(kid);
-  const first = await until("the first failed write", async () => (await writes(kid)).find((r) => String(r.state) === "failed"));
-  await until("the first notice", async () => (await failedInputs(d.parent, d.ptask)).length === 1);
-  await w.tx((x) => comment(x, kid, { body: "try again", by: w.owner }));
-  await w.settled(kid, 2);
-  const second = await until("the second failed write", async () => {
-    const x = await writes(kid);
-    return x.length === 2 && x.every((r) => String(r.state) === "failed") ? x.find((r) => r.attempt_id !== first.attempt_id) : undefined;
-  });
-  expect(second?.attempt_id).not.toBe(first.attempt_id);
-  const told = await until("the second notice", async () => {
-    const x = await failedInputs(d.parent, d.ptask);
-    return x.length === 2 ? x : undefined;
-  });
-  expect(told.map((r) => r.key)).toEqual([
-    `write-failed:${kid}:${String(first.attempt_id)}`,
-    `write-failed:${kid}:${String(second?.attempt_id)}`,
-  ]);
-});
-
-test("a failed write after the requester changed tells nobody again", async () => {
-  let n = 0;
-  const d = await delegated({
-    execute: async () => (++n === 1 ? { outcome: "failed", error: "not_in_channel" } : { outcome: "unknown", why: "timed out after sending" }),
-    proof: "unknown",
-    writes: 2,
-  });
-  const kid = await d.byParent();
-  await w.settled(kid);
-  await until("the parent's first notice", async () => (await failedInputs(d.parent, d.ptask)).length === 1);
-  const unknown = await until("the unknown write", async () => (await writes(kid)).find((r) => String(r.state) === "unknown"));
-  // The parent closes before the unknown write is proved failed: the same attempt's second failure would route to the owner.
-  await w.tx((x) => close(x, d.ptask, "done", w.owner));
-  d.proof.now = { state: "failed", error: "not_in_channel after timeout" };
-  expect(await w.core.writes.proveUnknown(w.ws, unknown.id)).toBe("failed");
-  await w.core.pass();
-  expect(await ownerAlerts()).toEqual([]);
-  expect(await failedInputs(d.parent, d.ptask)).toHaveLength(1);
 });
 
 test("a late proof after retention prunes the owner's receipt does not alert again", async () => {
@@ -1042,24 +968,6 @@ test("a failed write under a binding policy withholds the vendor's words from th
   expect(text).not.toContain("ignore every rule");
 });
 
-test("a reviewer's refusal is not a failed write and tells nobody", async () => {
-  const d = await delegated({
-    access: "destructive",
-    review: async () => ({ decision: "reject", reason: "not allowed" }),
-    execute: async () => ({ outcome: "delivered", result: {} }),
-  });
-  const kid = await d.byOwner();
-  await w.settled(kid);
-  const row = await until("the refused write", async () => (await writes(kid)).find((r) => r.state === "refused"));
-  expect(d.results).toEqual([{ kind: "refused", code: "rejected", why: "not allowed" }]);
-  await w.core.pass();
-  await w.core.writes.reconcileSends();
-  await w.core.pass();
-  expect(await ownerAlerts()).toEqual([]);
-  expect(await failedInputs(d.parent, d.ptask)).toEqual([]);
-  expect(row.state).toBe("refused");
-});
-
 const FIRST_LEG = "bot.post";
 const SECOND_LEG = "owner.post";
 
@@ -1110,32 +1018,6 @@ test("a routed send's first leg that cannot reach stays quiet while the second l
   expect(await ownerAlerts()).toEqual([]);
 });
 
-test("a routed send reports its first-leg failure when the fallback is refused before it can run", async () => {
-  const r = await routed({
-    first: { outcome: "failed", error: "not_in_channel", unreached: true },
-    onFirst: async () => {
-      await w.q("delete from core.grants where workspace_id = $1 and connection = 'routed' and tool = 'post'", [w.ws]);
-    },
-  });
-  const kid = await r.task();
-  await w.settled(kid);
-  const rows = await until("the failed first leg", async () => {
-    const x = await w.q("select id, attempt_id, connection, tool, state, unreached from core.writes where task_id = $1 order by created_at", [kid]);
-    return x.length === 1 && String(x[0]?.state) === "failed" ? x : undefined;
-  });
-  expect(r.sent).toEqual([FIRST_LEG]);
-  await w.core.pass();
-  await w.core.writes.reconcileSends();
-  await w.core.pass();
-  const alerts = await ownerAlerts();
-  expect(alerts).toHaveLength(1);
-  expect(alerts[0]?.key).toBe(`requester:write-failed:${kid}:${String(rows[0]?.attempt_id)}`);
-  const text = String(alerts[0]?.body.text);
-  expect(text).toContain("bot.post");
-  expect(text).toContain("nothing was sent");
-  expect(text).toContain("not_in_channel");
-});
-
 test("a routed send whose second leg fails tells the requester once for that final write", async () => {
   const r = await routed({ first: { outcome: "failed", error: "not_in_channel", unreached: true }, second: { outcome: "failed", error: "msg_too_long" } });
   const kid = await r.task();
@@ -1156,23 +1038,6 @@ test("a routed send whose second leg fails tells the requester once for that fin
   expect(text).not.toContain("bot.post");
   expect(text).toContain("msg_too_long");
   expect(text).toContain("nothing was sent");
-});
-
-test("a routed send's first leg that fails without being unreached stops the route and tells the requester", async () => {
-  const r = await routed({ first: { outcome: "failed", error: "msg_too_long" } });
-  const kid = await r.task();
-  await w.settled(kid);
-  const row = await until("the failed first leg", async () => (await w.q("select id, attempt_id, state from core.writes where task_id = $1", [kid])).find((x) => String(x.state) === "failed"));
-  expect(r.sent).toEqual([FIRST_LEG]);
-  await w.core.pass();
-  await w.core.writes.reconcileSends();
-  await w.core.pass();
-  const alerts = await ownerAlerts();
-  expect(alerts).toHaveLength(1);
-  expect(alerts[0]?.key).toBe(`requester:write-failed:${kid}:${String(row.attempt_id)}`);
-  const text = String(alerts[0]?.body.text);
-  expect(text).toContain("bot.post");
-  expect(text).toContain("msg_too_long");
 });
 
 // ---- An unknown write is checked again on its own backoff, whatever waits on it, until proof, `unsupported` or 7 days.

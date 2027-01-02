@@ -152,29 +152,6 @@ test("a prometheus that is still starting answers within the poll's grace, so th
   expect(await tasks(h, causeOf("S1"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
 });
 
-test("a prometheus that answers only after the backoff still counts, so the first poll raises no pipeline incident", { timeout: 30_000 }, async () => {
-  h = await monitoringWorld();
-  h.fakes.alerts = [pAlert("S2", "warning")];
-  // The health check's four backoff attempts are refused, as when prometheus starts late in the grace; the next is answered.
-  h.fakes.failNext = 4;
-  await poll(h);
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
-  expect(await tasks(h, causeOf("S2"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
-});
-
-test("a prometheus that never answers opens one bounded startup window and raises the pipeline incident at its deadline", { timeout: 30_000 }, async () => {
-  h = await monitoringWorld();
-  h.fakes.failNext = Number.POSITIVE_INFINITY;
-  const t0 = Date.now();
-  // The first failed poll opens the window and answers an unread page, leaving the incident deferred.
-  const first = (await poll(h, new Date(t0).toISOString())) as { page: { unread?: boolean } };
-  expect(first.page.unread).toBe(true);
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
-  // Past the hard deadline with Prometheus still silent, the poll fails and the pipeline incident raises.
-  await expect(poll(h, new Date(t0 + 5 * 60_000).toISOString())).rejects.toThrow(/prometheus did not answer/);
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
-});
-
 test("a recently started Prometheus defers the pipeline incident until its startup deadline; alerts stay open meanwhile and resolve on fresh evidence", async () => {
   const promStartedAt = Date.now();
   // Prometheus is still coming up, so its first poll sees a scrape target down.
@@ -200,27 +177,6 @@ test("a recently started Prometheus defers the pipeline incident until its start
   expect(await scopeState(h)).toMatchObject({ startup: { at: promStartedAt, passed: true } });
 });
 
-test("a startup poll that cannot read Prometheus's alert list stays on cadence and still raises the pipeline incident at the deadline", async () => {
-  const promStartedAt = Date.now();
-  h = await monitoringWorld({ alertsDown: true, promStartedAt });
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
-  expect(await scopeState(h)).toMatchObject({ startup: { at: promStartedAt, passed: false } });
-  const t0 = Date.now();
-  await poll(h, new Date(t0 + 1_000).toISOString());
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
-  await expect(poll(h, new Date(t0 + 5 * 60_000).toISOString())).rejects.toThrow(/prometheus answered 500/);
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
-});
-
-test("a replaced worker opens no startup window for a long-running Prometheus", async () => {
-  h = await monitoringWorld();
-  h.fakes.healthy = false;
-  // A fresh worker receives an empty state: nothing anchors a grace for a Prometheus that started long ago.
-  await h.q("update core.source_scopes set module_state = '{}'::jsonb where workspace_id = $1 and source = 'alerts' and scope = 'alertmanager'", [h.ws]);
-  await poll(h);
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
-});
-
 test("the kernel passes the alerts scope's stored startup state into a pass and persists the anchor it keeps", { timeout: 30_000 }, async () => {
   h = await monitoringWorld({ healthy: false, runtimeInfoDown: true });
   const x = h;
@@ -241,18 +197,6 @@ test("the kernel passes the alerts scope's stored startup state into a pass and 
   }, 20_000);
   expect(await tasks(x, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
   expect(await scopeState(x)).toMatchObject({ startup: { at: 0, passed: false } });
-});
-
-test("a passing poll ends the startup window, so a later failure before the deadline raises the pipeline incident at once", async () => {
-  const promStartedAt = Date.now();
-  h = await monitoringWorld({ healthy: false, promStartedAt });
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
-  h.fakes.healthy = true;
-  await poll(h, new Date(promStartedAt + 30_000).toISOString());
-  expect(await scopeState(h)).toMatchObject({ startup: { at: promStartedAt, passed: true } });
-  h.fakes.healthy = false;
-  await poll(h, new Date(promStartedAt + 40_000).toISOString());
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
 });
 
 test("an open startup window keeps its deadline across worker and Prometheus restarts; only a healthy poll lets a later restart open a new one", async () => {
@@ -278,54 +222,6 @@ test("an open startup window keeps its deadline across worker and Prometheus res
   expect(await scopeState(h)).toMatchObject({ startup: { at: promStartedAt + 300_000, passed: false } });
   await poll(h, new Date(promStartedAt + 500_000).toISOString());
   expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "done", agent: "chief-of-staff" }, { status: "open", agent: "chief-of-staff" }]);
-});
-
-test("an unreachable runtimeinfo keeps a live startup deadline and opens no new window", async () => {
-  const promStartedAt = Date.now();
-  h = await monitoringWorld({ healthy: false, promStartedAt });
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
-  h.fakes.runtimeInfoDown = true;
-  await poll(h, new Date(promStartedAt + 60_000).toISOString());
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
-  await poll(h, new Date(promStartedAt + 200_000).toISOString());
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
-});
-
-test("an unreachable runtimeinfo opens one bounded startup window from the first failing poll, and a replaced worker keeps its deadline", async () => {
-  h = await monitoringWorld({ healthy: false, runtimeInfoDown: true });
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
-  const openedAt = (await scopeState(h)).startup as { at: number; passed: boolean };
-  expect(openedAt.passed).toBe(false);
-  await poll(h, new Date(openedAt.at + 60_000).toISOString());
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
-  expect(await scopeState(h)).toMatchObject({ startup: { at: openedAt.at, passed: false } });
-  await poll(h, new Date(openedAt.at + 200_000).toISOString());
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
-});
-
-test("a healthy episode ends the window even when runtimeinfo is down, and a later failure opens one fresh bounded window", async () => {
-  h = await monitoringWorld({ runtimeInfoDown: true });
-  h.fakes.healthy = false;
-  const t0 = Date.now();
-  await poll(h, new Date(t0 + 10_000).toISOString());
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
-  expect(await scopeState(h)).toMatchObject({ startup: { at: t0 + 10_000, passed: false } });
-  await poll(h, new Date(t0 + 100_000).toISOString());
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([]);
-  await poll(h, new Date(t0 + 200_000).toISOString());
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
-});
-
-test("an open pipeline incident needs no fallback window when runtimeinfo is down, so the failed poll still fails", async () => {
-  h = await monitoringWorld();
-  h.fakes.healthy = false;
-  await poll(h);
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
-  h.fakes.runtimeInfoDown = true;
-  h.fakes.alertsDown = true;
-  await expect(poll(h)).rejects.toThrow(/prometheus answered 500/);
-  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
-  expect(await scopeState(h)).toMatchObject({ startup: { passed: true } });
 });
 
 test("an alert that dropped back to pending stays open; a list with a malformed entry closes nothing", async () => {

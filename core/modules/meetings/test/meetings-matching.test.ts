@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { type HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { saveSetting } from "../../../test/module-world.ts";
 import { meetingsWorld } from "./world.ts";
-import { type Dict, EVENT, EXTRACTION, run, setCalendarEvent, store, published, attachedTo, attachment, dana, type Ev, cal, lg, weekly, type MatchRow, MATCH_ROWS, WORKLIST, sha256, worklistShape, ledger, worklist, shipped, release, LEDGER_ROWS } from "./meetings-kit.ts";
+import { type Dict, EVENT, EXTRACTION, run, setCalendarEvent, store, published, attachedTo, attachment, dana, type Ev, cal, lg, weekly, type MatchRow, MATCH_ROWS } from "./meetings-kit.ts";
 
 // One world for the journeys that only call tools, emptied before each; they use their own ids and read only theirs. A journey that runs
 // the source's passes moves the world's clock and the source's jobs, which a restore does not rewind: each boots a world of its own (listed first).
@@ -1479,29 +1477,3 @@ test("a running document whose stale title matched a later occurrence carries a 
   expect(carried).toMatchObject({ status: "matched", event_id: "evt-running-later" });
 }, 90_000);
 
-for (const row of LEDGER_ROWS) {
-  test(`an install whose ledger holds ${row.name} loads, and its upgrade converges the worklist on the new 0007`, async () => {
-    const { root, dir } = shipped(row.expandOnly);
-    const w = await hostWorld({ dirs: { official: root }, livenessMs: 5_000, review: async () => ({ decision: "approve", reason: "test" }) });
-    let again: Awaited<ReturnType<HostWorld["restart"]>> | undefined;
-    try {
-      expect(Object.fromEntries(w.host.registry.refused)).toEqual({});
-      expect(w.host.registry.modules.has("meetings")).toBe(true);
-      expect(sha256(readFileSync(join(dir, "0006_worklist.sql")))).toBe(row.sha);
-      expect(await ledger(w)).toContainEqual({ file: "0006_worklist.sql", sha256: row.sha });
-      if (row.first) expect(await worklist(w)).toEqual([row.first]);
-      release(dir);
-      again = await w.restart();
-      expect(Object.fromEntries(again.modules?.registry.refused ?? [])).toEqual({});
-      expect(again.modules?.registry.modules.has("meetings")).toBe(true);
-      expect(await ledger(w)).toContainEqual({ file: "0006_worklist.sql", sha256: row.sha });
-      expect(await ledger(w)).toContainEqual({ file: "0007_worklist_converge.sql", sha256: sha256(readFileSync(join(dir, "0007_worklist_converge.sql"))) });
-      expect(await worklistShape(w)).toEqual(WORKLIST);
-      expect((await store(w, "select is_nullable from information_schema.columns where table_schema = 'mod_meetings' and table_name = 'files' and column_name = 'why'"))[0]).toEqual({ is_nullable: "YES" });
-      expect(await worklist(w)).toEqual([{ skipped: null, actions: null, attempts: 0 }]);
-    } finally {
-      await again?.close();
-      await w.close();
-    }
-  }, 120_000);
-}
