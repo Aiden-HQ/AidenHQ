@@ -121,7 +121,16 @@ async function adopt(q: Query, ctx: HostApi, t: Found, chase: Chase[]): Promise<
 async function onTaskWork(q: Query, ctx: HostApi, getChase: () => Promise<Chase[]>, e: Delivered): Promise<Out[]> {
   if (!e.taskId) return [];
   if (e.kind === "task.done" || e.kind === "task.cancelled") {
-    await q("update obligations set closed_at = coalesce(closed_at, now()), next_at = null, claim = null, claim_until = null, decision = null where task_id = $1", [e.taskId]);
+    // A draft still pending when the task closes stays due for the agent to withdraw; a row with nothing pending closes silently.
+    await q(
+      `update obligations
+          set closed_at = now(),
+              next_at = case when draft is not null or chased_at is not null then now() else null end,
+              fails = case when draft is not null or chased_at is not null then 0 else fails end,
+              claim = null, claim_until = null, decision = null
+        where task_id = $1 and closed_at is null`,
+      [e.taskId],
+    );
     return [];
   }
   if (e.kind === "task.owner_replied") {
@@ -215,10 +224,18 @@ async function repair(q: Query, ctx: HostApi, getChase: () => Promise<Chase[]>):
     if (!have.has(t.task)) out.push(...(await adopt(q, ctx, t, await getChase())));
   }
   const ids = open.map((t) => t.task);
-  await q("update obligations set closed_at = now(), next_at = null, claim = null, claim_until = null, decision = null where closed_at is null and task_id <> all($1::text[])", [ids]);
-  // A closed row carries no schedule, claim or judgment forward. A claim without a lease is cleared on a row the claim step
-  // will not take; a due one is reclaimed there and counted as a failed ask.
-  await q("update obligations set next_at = null, claim = null, claim_until = null, decision = null where closed_at is not null and (next_at is not null or claim is not null or claim_until is not null or decision is not null)");
+  await q(
+    `update obligations
+        set closed_at = now(),
+            next_at = case when draft is not null or chased_at is not null then now() else null end,
+            fails = case when draft is not null or chased_at is not null then 0 else fails end,
+            claim = null, claim_until = null, decision = null
+      where closed_at is null and task_id <> all($1::text[])`,
+    [ids],
+  );
+  // A closed row carries no schedule, claim or judgment forward unless its draft still needs withdrawing. A claim without a
+  // lease is cleared on a row the claim step will not take; a due one is reclaimed there and counted as a failed ask.
+  await q("update obligations set next_at = null, claim = null, claim_until = null, decision = null where closed_at is not null and draft is null and chased_at is null and (next_at is not null or claim is not null or claim_until is not null or decision is not null)");
   await q("update obligations set claim = null, claim_until = null where closed_at is null and claim is not null and claim_until is null and (decision is not null or next_at is null or next_at > now())");
   return { out, more };
 }
@@ -290,8 +307,8 @@ async function ownWork(q: Query, ctx: HostApi, position: string, o: { tick: bool
       const repaired = await repair(q, ctx, getChase);
       out.push(...repaired.out);
       if (repaired.more) more = true;
-      // Closed rows are kept 90 days (the disposition of what happened), then pruned in batches.
-      if (room()) await q("delete from obligations where task_id in (select task_id from obligations where closed_at < now() - interval '90 days' limit $1)", [PRUNE_BATCH]);
+      // Closed rows are kept 90 days (the disposition of what happened), then pruned in batches; a draft still pending is kept.
+      if (room()) await q("delete from obligations where task_id in (select task_id from obligations where closed_at < now() - interval '90 days' and draft is null and chased_at is null limit $1)", [PRUNE_BATCH]);
       else more = true;
     } else more = true;
   }
@@ -328,7 +345,7 @@ async function ownWork(q: Query, ctx: HostApi, position: string, o: { tick: bool
     const failedAsk = "case when claim is not null and (claim_until is null or claim_until < now()) then 1 else 0 end";
     const claimed = await q(
       `update obligations set claim = $1, claim_until = now() + make_interval(mins => ${LEASE_MIN}), fails = fails + ${failedAsk}, next_at = now() + make_interval(mins => greatest(${LEASE_MIN}, least(power(2, least(fails + ${failedAsk}, 6))::int, 60)))
-       where task_id in (select task_id from obligations where closed_at is null and decision is null and next_at <= now() and (claim is null or claim_until is null or claim_until < now())
+       where task_id in (select task_id from obligations where (closed_at is null or draft is not null or chased_at is not null) and decision is null and next_at <= now() and (claim is null or claim_until is null or claim_until < now())
          order by next_at limit ${PASS_ROWS} for update skip locked) returning task_id`,
       [position],
     );

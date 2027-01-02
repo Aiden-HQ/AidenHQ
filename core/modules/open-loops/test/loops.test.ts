@@ -692,6 +692,295 @@ test("a Slack DM loop is read with message_ts: the thread comes back and the jud
   expect(done?.settled).toBe(true);
 }, 180_000);
 
+test("a task done with a stored draft hands the closed loop back to withdraw it before clearing the reference", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const id = await waitingOn(x, "done-draft", { origin: GMAIL_ORIGIN, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:done-draft")));
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1", ["test:done-draft"]);
+  const first = await handOff(x, "test:done-draft", "done-1");
+  const [due1] = await asAgent(x, [{ tool: "loops_due", args: { claim: first } }]);
+  const loop1 = (due1?.loops as Dict[])[0] as Dict;
+  const [chased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: first, rev: loop1.rev, key: "test:done-draft", outcome: "chased", draft: "d-done-1" } }]);
+  expect(chased?.settled).toBe(true);
+
+  await x.tx((w) => close(w, id, "done", { kind: "system" }));
+  const closed = await claimed(x, "test:done-draft");
+  expect(closed.closed_at).toBeTruthy();
+  expect(closed.draft).toBe("d-done-1");
+  const [afterClose] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(closed.claim) } }]);
+  const handing = (afterClose?.loops as Dict[])[0] as Dict;
+  expect(handing).toMatchObject({ key: "test:done-draft", closed: true, draft: "d-done-1", chase_delete_with: "gmail_draft_delete" });
+  expect(handing.chase_with).toBeUndefined();
+
+  // The closed loop is not settled until the agent confirms the draft was withdrawn.
+  const [refused] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(closed.claim), rev: handing.rev, key: "test:done-draft", outcome: "waiting" } }]);
+  expect(String(refused?.refused)).toContain("draft_withdrawn");
+  expect((await obligation(x, "test:done-draft")).draft).toBe("d-done-1");
+
+  const [withdrawn] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(closed.claim), rev: handing.rev, key: "test:done-draft", outcome: "waiting", draft_withdrawn: true } }]);
+  expect(withdrawn?.settled).toBe(true);
+  const done = await obligation(x, "test:done-draft");
+  expect(done).toMatchObject({ draft: null, chased_at: null, claim: null, next_at: null });
+  expect(done.closed_at).toBeTruthy();
+  expect((await x.q("select status from core.tasks where id = $1", [id]))[0]?.status).toBe("done");
+}, 180_000);
+
+test("a task cancelled with a stored draft hands the closed loop back to withdraw it without a delete tool", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const id = await waitingOn(x, "cancel-draft");
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:cancel-draft")));
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1", ["test:cancel-draft"]);
+  const first = await handOff(x, "test:cancel-draft", "cancel-1");
+  const [due1] = await asAgent(x, [{ tool: "loops_due", args: { claim: first } }]);
+  const loop1 = (due1?.loops as Dict[])[0] as Dict;
+  const [chased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: first, rev: loop1.rev, key: "test:cancel-draft", outcome: "chased", draft: "d-cancel-1" } }]);
+  expect(chased?.settled).toBe(true);
+
+  await x.tx((w) => close(w, id, "cancelled", { kind: "system" }));
+  const closed = await claimed(x, "test:cancel-draft");
+  expect(closed.closed_at).toBeTruthy();
+  const [afterClose] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(closed.claim) } }]);
+  const handing = (afterClose?.loops as Dict[])[0] as Dict;
+  expect(handing).toMatchObject({ key: "test:cancel-draft", closed: true, draft: "d-cancel-1" });
+  expect(handing.chase_delete_with).toBeUndefined();
+  expect(handing.draft_untracked).toBeUndefined();
+
+  const [withdrawn] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(closed.claim), rev: handing.rev, key: "test:cancel-draft", outcome: "waiting", draft_withdrawn: true } }]);
+  expect(withdrawn?.settled).toBe(true);
+  expect(await obligation(x, "test:cancel-draft")).toMatchObject({ draft: null, chased_at: null, claim: null, next_at: null });
+  expect((await x.q("select status from core.tasks where id = $1", [id]))[0]?.status).toBe("cancelled");
+}, 180_000);
+
+test("repair() closing a gone task with a stored draft keeps the draft and hands it back to withdraw", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const id = await waitingOn(x, "repair-draft", { origin: GMAIL_ORIGIN, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:repair-draft")));
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1", ["test:repair-draft"]);
+  const first = await handOff(x, "test:repair-draft", "repair-1");
+  const [due1] = await asAgent(x, [{ tool: "loops_due", args: { claim: first } }]);
+  const loop1 = (due1?.loops as Dict[])[0] as Dict;
+  const [chased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: first, rev: loop1.rev, key: "test:repair-draft", outcome: "chased", draft: "d-repair-1" } }]);
+  expect(chased?.settled).toBe(true);
+
+  // The task closes while the module misses the event: its row still says open and is not due.
+  await x.tx((w) => close(w, id, "done", { kind: "system" }));
+  await settled(x, "the close event settles the row", async () => Boolean((await obligation(x, "test:repair-draft")).closed_at));
+  await rows(x, "update mod_open_loops.obligations set closed_at = null, next_at = now() + interval '2 days', claim = null, claim_until = null, decision = null where key = $1", ["test:repair-draft"]);
+  await tick(x, "repair-2");
+  const closed = await claimed(x, "test:repair-draft");
+  expect(closed.closed_at).toBeTruthy();
+  expect(closed.draft).toBe("d-repair-1");
+  const [afterRepair] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(closed.claim) } }]);
+  const handing = (afterRepair?.loops as Dict[])[0] as Dict;
+  expect(handing).toMatchObject({ key: "test:repair-draft", closed: true, draft: "d-repair-1", chase_delete_with: "gmail_draft_delete" });
+  const [withdrawn] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(closed.claim), rev: handing.rev, key: "test:repair-draft", outcome: "waiting", draft_withdrawn: true } }]);
+  expect(withdrawn?.settled).toBe(true);
+  expect(await obligation(x, "test:repair-draft")).toMatchObject({ draft: null, chased_at: null, claim: null, next_at: null });
+}, 180_000);
+
+test("a task done with an untracked chase hands the closed loop back with the one-time warning", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const id = await waitingOn(x, "legacy-closed", { origin: GMAIL_ORIGIN, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:legacy-closed")));
+  // A chase from before draft references were stored: chased_at set, no draft reference.
+  await rows(x, "update mod_open_loops.obligations set chased_at = now() - interval '3 days', draft = null, next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1", ["test:legacy-closed"]);
+  await x.tx((w) => close(w, id, "done", { kind: "system" }));
+  const closed = await claimed(x, "test:legacy-closed");
+  expect(closed.closed_at).toBeTruthy();
+  const [afterClose] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(closed.claim) } }]);
+  const handing = (afterClose?.loops as Dict[])[0] as Dict;
+  expect(handing).toMatchObject({ key: "test:legacy-closed", closed: true, draft: null, draft_untracked: true });
+  expect(handing.chase_delete_with).toBeUndefined();
+  const [withdrawn] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(closed.claim), rev: handing.rev, key: "test:legacy-closed", outcome: "waiting", draft_withdrawn: true } }]);
+  expect(withdrawn?.settled).toBe(true);
+  expect(await obligation(x, "test:legacy-closed")).toMatchObject({ draft: null, chased_at: null, claim: null, next_at: null });
+}, 180_000);
+
+test("delivered without draft_withdrawn keeps the draft reference and hands it back for withdrawal", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const id = await waitingOn(x, "delivered-draft", { origin: GMAIL_ORIGIN, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:delivered-draft")));
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1", ["test:delivered-draft"]);
+  const first = await handOff(x, "test:delivered-draft", "deliver-1");
+  const [due1] = await asAgent(x, [{ tool: "loops_due", args: { claim: first } }]);
+  const loop1 = (due1?.loops as Dict[])[0] as Dict;
+  const [chased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: first, rev: loop1.rev, key: "test:delivered-draft", outcome: "chased", draft: "d-deliver-1" } }]);
+  expect(chased?.settled).toBe(true);
+
+  // The owner says it arrived: the loop comes due again to be judged.
+  await x.tx((w) => comment(w, id, { body: "Sam sent it.", by: { kind: "user", user: x.ownerId } }));
+  const second = await claimed(x, "test:delivered-draft");
+  const [due2] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(second.claim) } }]);
+  const loop2 = (due2?.loops as Dict[])[0] as Dict;
+  expect(loop2).toMatchObject({ key: "test:delivered-draft", draft: "d-deliver-1", chase_delete_with: "gmail_draft_delete" });
+
+  const [delivered] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(second.claim), rev: loop2.rev, key: "test:delivered-draft", outcome: "delivered", note: "https://example.test/delivered" } }]);
+  expect(delivered?.settled).toBe(true);
+  const kept = await obligation(x, "test:delivered-draft");
+  expect(kept).toMatchObject({ draft: "d-deliver-1", decision: { outcome: "delivered" } });
+  expect(kept.chased_at).toBeTruthy();
+  expect(kept.closed_at).toBeNull();
+
+  // The dispatcher closes the task; the closed loop comes back with the same draft to withdraw.
+  await tick(x, "deliver-2");
+  const closed = await claimed(x, "test:delivered-draft");
+  expect(closed.closed_at).toBeTruthy();
+  expect(closed.draft).toBe("d-deliver-1");
+  const [afterClose] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(closed.claim) } }]);
+  const handing = (afterClose?.loops as Dict[])[0] as Dict;
+  expect(handing).toMatchObject({ key: "test:delivered-draft", closed: true, draft: "d-deliver-1", chase_delete_with: "gmail_draft_delete" });
+  const [withdrawn] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(closed.claim), rev: handing.rev, key: "test:delivered-draft", outcome: "waiting", draft_withdrawn: true } }]);
+  expect(withdrawn?.settled).toBe(true);
+  expect(await obligation(x, "test:delivered-draft")).toMatchObject({ draft: null, chased_at: null, claim: null, next_at: null });
+  expect((await x.q("select status from core.tasks where id = $1", [id]))[0]?.status).toBe("done");
+}, 180_000);
+
+test("the 90-day prune keeps a closed loop until its pending draft is withdrawn, then drops it", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const id = await waitingOn(x, "prune-draft", { origin: GMAIL_ORIGIN, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:prune-draft")));
+  await x.tx((w) => close(w, id, "done", { kind: "system" }));
+  await settled(x, "the task close closes the loop", async () => Boolean((await obligation(x, "test:prune-draft")).closed_at));
+  // An old closed row whose draft was never withdrawn stays reachable and is not pruned.
+  await rows(x, "update mod_open_loops.obligations set closed_at = now() - interval '100 days', draft = 'd-prune', chased_at = now(), next_at = now(), claim = null, claim_until = null, decision = null where key = $1", ["test:prune-draft"]);
+  await tick(x, "prune-1");
+  const closed = await claimed(x, "test:prune-draft");
+  expect(closed.draft).toBe("d-prune");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(closed.claim) } }]);
+  const handing = (due?.loops as Dict[])[0] as Dict;
+  expect(handing).toMatchObject({ key: "test:prune-draft", closed: true, draft: "d-prune", chase_delete_with: "gmail_draft_delete" });
+  const [withdrawn] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(closed.claim), rev: handing.rev, key: "test:prune-draft", outcome: "waiting", draft_withdrawn: true } }]);
+  expect(withdrawn?.settled).toBe(true);
+  await tick(x, "prune-2");
+  await settled(x, "the withdrawn row is pruned", async () => !(await obligation(x, "test:prune-draft")));
+}, 180_000);
+
+test("withdrawing a shared draft clears it from a sibling already marked delivered", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const shared = { ...GMAIL_ORIGIN, conversation: "gmail:t-shared-delivered", thread: "t-shared-delivered" };
+  await waitingOn(x, "deliv-shared-a", { origin: shared, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await waitingOn(x, "deliv-shared-b", { origin: shared, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await settled(x, "both loop rows exist", async () => Boolean(await obligation(x, "test:deliv-shared-a")) && Boolean(await obligation(x, "test:deliv-shared-b")));
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key in ('test:deliv-shared-a', 'test:deliv-shared-b')");
+  for (const [key, slot] of [["test:deliv-shared-a", "deliv-shared-1"], ["test:deliv-shared-b", "deliv-shared-2"]] as const) {
+    const claim = await handOff(x, key, slot);
+    const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+    const loop = (due?.loops as Dict[])[0] as Dict;
+    const [done] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key, outcome: "chased", draft: "d-shared-deliv" } }]);
+    expect(done?.settled).toBe(true);
+  }
+
+  // Hold the dispatcher so A can stay open with its delivered decision while B withdraws the shared draft.
+  await holdModule(x, "open-loops");
+  await rows(x, "update mod_open_loops.obligations set next_at = now(), claim = 'shared-a-claim', claim_until = now() + interval '30 minutes' where key = 'test:deliv-shared-a'");
+  const [dueA] = await asAgent(x, [{ tool: "loops_due", args: { claim: "shared-a-claim" } }]);
+  const loopA = (dueA?.loops as Dict[])[0] as Dict;
+  const [delivered] = await asAgent(x, [{ tool: "loop_decide", args: { claim: "shared-a-claim", rev: loopA.rev, key: "test:deliv-shared-a", outcome: "delivered", note: "https://example.test/delivered" } }]);
+  expect(delivered?.settled).toBe(true);
+  expect((await obligation(x, "test:deliv-shared-a")).draft).toBe("d-shared-deliv");
+
+  await rows(x, "update mod_open_loops.obligations set next_at = now(), claim = 'shared-b-claim', claim_until = now() + interval '30 minutes' where key = 'test:deliv-shared-b'");
+  const [dueB] = await asAgent(x, [{ tool: "loops_due", args: { claim: "shared-b-claim" } }]);
+  const loopB = (dueB?.loops as Dict[])[0] as Dict;
+  const [withdrawn] = await asAgent(x, [{ tool: "loop_decide", args: { claim: "shared-b-claim", rev: loopB.rev, key: "test:deliv-shared-b", outcome: "waiting", draft_withdrawn: true } }]);
+  expect(withdrawn?.settled).toBe(true);
+  expect(await obligation(x, "test:deliv-shared-a")).toMatchObject({ draft: null, chased_at: null, decision: { outcome: "delivered" }, closed_at: null });
+}, 180_000);
+
+test("replacing a chase draft leaves a closed sibling's old draft due for withdrawal", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const shared = { ...GMAIL_ORIGIN, conversation: "gmail:t-closed-replace", thread: "t-closed-replace" };
+  const idA = await waitingOn(x, "closed-replace-a", { origin: shared, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await waitingOn(x, "closed-replace-b", { origin: shared, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await settled(x, "both loop rows exist", async () => Boolean(await obligation(x, "test:closed-replace-a")) && Boolean(await obligation(x, "test:closed-replace-b")));
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key in ('test:closed-replace-a', 'test:closed-replace-b')");
+  for (const [key, slot] of [["test:closed-replace-a", "closed-replace-1"], ["test:closed-replace-b", "closed-replace-2"]] as const) {
+    const claim = await handOff(x, key, slot);
+    const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+    const loop = (due?.loops as Dict[])[0] as Dict;
+    const [chased] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key, outcome: "chased", draft: "d-replace-old" } }]);
+    expect(chased?.settled).toBe(true);
+  }
+
+  // A's task closes while the shared draft is pending, so A is handed back for withdrawal.
+  await x.tx((w) => close(w, idA, "done", { kind: "system" }));
+  const closedA = await claimed(x, "test:closed-replace-a");
+  expect(closedA.closed_at).toBeTruthy();
+  expect(closedA.draft).toBe("d-replace-old");
+
+  // B chases with a new draft; creating it did not delete the old one, so A keeps its reference and stays due.
+  const claimB = await handOff(x, "test:closed-replace-b", "closed-replace-3");
+  const [dueB] = await asAgent(x, [{ tool: "loops_due", args: { claim: claimB } }]);
+  const loopB = (dueB?.loops as Dict[])[0] as Dict;
+  const [replaced] = await asAgent(x, [{ tool: "loop_decide", args: { claim: claimB, rev: loopB.rev, key: "test:closed-replace-b", outcome: "chased", draft: "d-replace-new" } }]);
+  expect(replaced?.settled).toBe(true);
+  const stillPending = await obligation(x, "test:closed-replace-a");
+  expect(stillPending.draft).toBe("d-replace-old");
+  expect(stillPending.chased_at).toBeTruthy();
+  expect(stillPending.next_at).toBeTruthy();
+
+  // The closed sibling still comes back to withdraw the old draft.
+  const [dueA] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(closedA.claim) } }]);
+  const handing = ((dueA?.loops as Dict[]) ?? []).find((l) => l.key === "test:closed-replace-a") as Dict;
+  expect(handing).toMatchObject({ closed: true, draft: "d-replace-old" });
+  const [withdrawn] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(closedA.claim), rev: handing.rev, key: "test:closed-replace-a", outcome: "waiting", draft_withdrawn: true } }]);
+  expect(withdrawn?.settled).toBe(true);
+  expect(await obligation(x, "test:closed-replace-a")).toMatchObject({ draft: null, chased_at: null, claim: null, next_at: null });
+}, 180_000);
+
+test("a closed loop and a new loop sharing a key are told apart by task when they share one claim", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const key = "test:shared-key";
+  const evidence = { origin: GMAIL_ORIGIN, counterparty: { name: "Sam", address: "sam@example.test" } };
+  const idA = await waitingOn(x, "shared-key", evidence);
+  await settled(x, "the first loop row exists", async () => Boolean(await obligation(x, key)));
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1", [key]);
+  const first = await handOff(x, key, "shared-key-1");
+  const [due1] = await asAgent(x, [{ tool: "loops_due", args: { claim: first } }]);
+  const loop1 = (due1?.loops as Dict[])[0] as Dict;
+  const [chased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: first, rev: loop1.rev, key, outcome: "chased", draft: "d-shared-key" } }]);
+  expect(chased?.settled).toBe(true);
+
+  // The first task closes with the draft pending, then a new task files the same key.
+  await x.tx((w) => close(w, idA, "done", { kind: "system" }));
+  await settled(x, "the first task closes its loop", async () => Boolean((await obligation(x, key)).closed_at));
+  const idB = await x.tx((w) => createTask(w, { title: "Sam: quote shared-key again", assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", labels: ["waiting-on"], file: { key, filer: "test", evidence } }));
+  await settled(x, "the second task becomes a row", async () => (await rows(x, "select 1 from mod_open_loops.obligations where key = $1", [key])).length === 2);
+  await rows(x, "update mod_open_loops.obligations set next_at = now(), claim = null, claim_until = null where key = $1", [key]);
+  await tick(x, "shared-key-2");
+  await settled(x, "both rows share one claim", async () => {
+    const rs = await rows(x, "select claim, rev from mod_open_loops.obligations where key = $1", [key]);
+    return rs.length === 2 && Boolean(rs[0]?.claim) && rs[0]?.claim === rs[1]?.claim && Number(rs[0]?.rev) === Number(rs[1]?.rev);
+  });
+  const claimedRows = await rows(x, "select task_id, number, claim, rev, closed_at from mod_open_loops.obligations where key = $1 order by number", [key]);
+  const closedRow = claimedRows.find((r) => r.closed_at != null);
+  const openRow = claimedRows.find((r) => r.closed_at == null);
+  expect(closedRow).toBeTruthy();
+  expect(openRow).toBeTruthy();
+  const claim = String(closedRow?.claim);
+  const [dueBoth] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  expect((dueBoth?.loops as Dict[]).map((l) => l.task)).toEqual([Number(openRow?.number), Number(closedRow?.number)].sort((a, b) => a - b));
+
+  // Without the task number the shared key is refused as ambiguous instead of deciding the wrong row.
+  const [ambiguous] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: Number(closedRow?.rev), key, outcome: "waiting" } }]);
+  expect(String(ambiguous?.refused)).toContain("more than one loop shares");
+  const [withdrawn] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: Number(closedRow?.rev), key, task: Number(closedRow?.number), outcome: "waiting", draft_withdrawn: true } }]);
+  expect(withdrawn?.settled).toBe(true);
+  expect((await rows(x, "select draft, chased_at, closed_at from mod_open_loops.obligations where task_id = $1", [closedRow?.task_id]))[0]).toMatchObject({ draft: null, chased_at: null });
+  const [openDone] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: Number(openRow?.rev), key, task: Number(openRow?.number), outcome: "waiting" } }]);
+  expect(openDone?.settled).toBe(true);
+  expect((await x.q("select status from core.tasks where id = $1", [idB]))[0]?.status).toBe("open");
+}, 180_000);
+
 test("new evidence invalidates an older run's answer, and a reply is never a close", async () => {
   h = await loopsWorld();
   const x = h;
