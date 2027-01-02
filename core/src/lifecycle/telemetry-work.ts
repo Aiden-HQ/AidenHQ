@@ -6,9 +6,9 @@
 // taken when the newest day is sent. Nothing before the consent boundary (`cut`) is counted or measured.
 import { z } from "zod";
 import { NOT_A_DEFECT, OPEN_TASK, OWNER_AUTHOR_SQL, PARKED } from "../kinds/index.ts";
-import { AGE_BUCKETS, NoticeCause, NoticeKind, NoticeState, OwnerChannel, RoutineSkip, WAIT_BUCKETS } from "../kinds/telemetry.ts";
+import { AGE_BUCKETS, NoticeCause, NoticeKind, NoticeState, OwnerChannel, RoutineSkip, SILENT_TRIES, WAIT_BUCKETS } from "../kinds/telemetry.ts";
 import type { Tx } from "../store/index.ts";
-import { blockedCycles, episodeKey, UNARMED_EVENT, unarmedSql } from "../work/index.ts";
+import { blockedCycles, episodeKey, FAULTS, UNARMED_EVENT, unarmedSql } from "../work/index.ts";
 
 type Db = Pick<Tx, "query">;
 type Channel = z.infer<typeof OwnerChannel>;
@@ -321,23 +321,30 @@ async function stops(db: Db, c: Ctx, w: Window) {
     db,
     `select extract(epoch from wi.ended_at - f.since)::float8 as s,
        exists (select 1 from events.log l where l.workspace_id = $1 and l.task_id = f.task_id and l.source = 'core' and l.kind = 'attempt.retry' and l.at >= f.since and l.at <= wi.ended_at and ${OWNER_AUTHOR_SQL("l.actor")}) as retried,
-       (exists (select 1 from core.effects e where e.workspace_id = $1 and e.effect_key = '${episodeKey("")}' || wi.id)
-         or exists (select 1 from events.log l where l.workspace_id = $1 and l.task_id = f.task_id and l.source = 'core' and l.kind = '${UNARMED_EVENT}' and l.body->>'item' = wi.id and l.body->>'why' = 'parked'))
-         and exists (select 1 from core.inputs n where n.workspace_id = $1 and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev and n.at >= f.since and ${OWNER_AUTHOR_SQL("n.sender")}) as continued,
+       f.faults, wi.state = 'done' as done, t.told, coalesce(t.owner, false) as owner,
+       t.told and exists (select 1 from core.inputs n where n.workspace_id = $1 and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev and n.at >= f.since and ${OWNER_AUTHOR_SQL("n.sender")}) as continued,
        wi.state = 'abandoned' and coalesce((select ${OWNER_AUTHOR_SQL("l.actor")} from events.log l where l.workspace_id = $1 and l.task_id = f.task_id and l.source = 'core'
          and l.kind in ('task.done', 'task.cancelled', 'task.assigned', 'attempt.stopped') and l.at >= f.since and l.at <= wi.ended_at + interval '1 second' order by l.position desc limit 1), false) as closed
-     from core.work_items wi cross join lateral (select wi.task_id, min(a.ended_at) as since from core.attempts a
+     from core.work_items wi cross join lateral (select wi.task_id, min(a.ended_at) as since, count(*) filter (where a.outcome->>'code' = any($6::text[])) as faults from core.attempts a
        where a.workspace_id = $1 and a.task_id = wi.task_id and a.work_item = wi.id and a.ended_at >= $2 and a.state = 'failed' and coalesce(a.outcome->>'code', 'failed') <> all($5::text[])) f
+     cross join lateral (select e.effect_key is not null
+         or exists (select 1 from events.log l where l.workspace_id = $1 and l.task_id = f.task_id and l.source = 'core' and l.kind = '${UNARMED_EVENT}' and l.body->>'item' = wi.id and l.body->>'why' = 'parked') as told, e.result->>'to' = 'owner' as owner
+       from (select 1) one left join core.effects e on e.workspace_id = $1 and e.effect_key = '${episodeKey("")}' || wi.id) t
      where wi.workspace_id = $1 and wi.ended_at >= $3 and wi.ended_at < $4 and wi.state in ('done', 'abandoned') and f.since is not null`,
     // However long ago it stopped: attempts outlive the event log's look-back.
-    [c.ws, c.cut ?? new Date(0), w.from, w.to, NO_STOP],
+    [c.ws, c.cut ?? new Date(0), w.from, w.to, NO_STOP, [...FAULTS]],
   );
   const ends: Record<"itself" | "person", number[]> = { itself: [], person: [] };
-  const out = { retried: 0, continued: 0 };
+  const out = { retried: 0, continued: 0, told: 0, silent: Array<number>(SILENT_TRIES).fill(0) };
   for (const r of found) {
     if (r.retried === true) out.retried++;
     if (r.continued === true) out.continued++;
-    ends[r.retried === true || r.continued === true || r.closed === true ? "person" : "itself"].push(Math.max(0, Math.round(N.parse(r.s))));
+    if (r.owner === true) out.told++;
+    const person = r.retried === true || r.continued === true || r.closed === true;
+    // A fault nobody was told of was retried by itself (`claimFaultRetry`), so the faults before the good run are the tries it took.
+    const tries = N.parse(r.faults);
+    if (!person && r.done === true && r.told !== true && tries) out.silent[Math.min(tries, SILENT_TRIES) - 1]! += 1;
+    ends[person ? "person" : "itself"].push(Math.max(0, Math.round(N.parse(r.s))));
   }
   const ended = (s: number[]) => ({ n: s.length, s: buckets(WAIT_BUCKETS, s) });
   return { itself: ended(ends.itself), person: ended(ends.person), ...out };

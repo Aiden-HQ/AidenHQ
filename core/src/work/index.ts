@@ -36,5 +36,5 @@ export { UNARMED_EVENT } from "./unarmed-event.ts";
 export { SETTLE_NOTICE } from "./unarmed.ts";
 export { blocksAgentWork } from "./blocking.ts";
 export { startDeliveryHealth } from "./delivery-health.ts";
-export { isOpenTask } from "./decide.ts";
+export { FAULTS, isOpenTask } from "./decide.ts";
 export { askReview, askSeams, gateAnswer } from "./asks.ts";

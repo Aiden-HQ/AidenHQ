@@ -97,7 +97,8 @@ producers (the updater, the kernel, or both).
   - `queued_over_24h`: alerts, decisions and reports still queued after a day; with the newest day only.
   `work.daily` also counts `stops`: work whose run failed and that ended that day, `itself` (a resume, an automatic retry, an agent)
   or by a `person` who pressed Retry (`retried`), wrote on the stopped task (`continued`) or closed it, with how long it took in
-  buckets. `open` is the tasks stopped now; they are never counted as ended.
+  buckets. `silent` is how many of `itself` an automatic retry finished before anyone was told, by which try; `told` is how many the
+  owner was told of. `open` is the tasks stopped now; they are never counted as ended.
 - **Off**: the setting (Settings › Privacy), or `DO_NOT_TRACK=1` / `AIDENHQ_TELEMETRY=off` on the server. An environment opt-out
   seen by any updater process (the `update` command records it before its unit starts) is recorded in `telemetry.json` and stays
   until `AIDENHQ_TELEMETRY=on`. The setting's value is the owner's latest saved word, whatever became of its host apply (a failed

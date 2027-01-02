@@ -398,6 +398,8 @@ const OwnerDaily = z.strictObject({
   // Alerts, decisions and reports still undelivered after 24 hours; with the newest day only.
   queued_over_24h: Count.optional(),
 });
+/** The automatic retries told apart in `work.daily.stops.silent`. */
+export const SILENT_TRIES = 5;
 /** Stopped work that ended one way, and per WAIT_BUCKETS how long after its first failure. */
 const StopsEnded = z.strictObject({ n: Count, s: CountBuckets(WAIT_BUCKETS) });
 const WorkDaily = z.strictObject({
@@ -417,8 +419,9 @@ const WorkDaily = z.strictObject({
   // Model calls the spend ledger hasn't priced yet, by age, and the ones it zeroed in the last 7 days when no price could be had.
   estimates: z.strictObject({ open: Count, age: CountBuckets(AGE_BUCKETS), zeroed_7d: Count }).nullable(),
   // Work whose run failed and that ended this day: by itself, or by a person who pressed Retry (`retried`), wrote on the stopped task
-  // (`continued`) or closed it. `open`: tasks stopped now until somebody acts, with the newest day only.
-  stops: z.strictObject({ itself: StopsEnded, person: StopsEnded, retried: Count, continued: Count, open: Count.nullable() }).optional(),
+  // (`continued`) or closed it. `open`: tasks stopped now until somebody acts, with the newest day only. `silent`: of `itself`, those an
+  // automatic retry finished before anybody was told, by which try (the last: the fifth or later). `told`: those the owner was told of.
+  stops: z.strictObject({ itself: StopsEnded, person: StopsEnded, retried: Count, continued: Count, open: Count.nullable(), silent: z.array(Count).length(SILENT_TRIES).optional(), told: Count.optional() }).optional(),
 });
 const AppsDaily = z.strictObject({
   ...base,

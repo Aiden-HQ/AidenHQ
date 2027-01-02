@@ -43,7 +43,7 @@ export function telemetryExamples(day: string): Record<Producer, TelemetryEvent[
         review: { blocked: 1, escalated: 3, overridden: 2, upheld: 1 },
         routines: { filed: 24, late: 1, late_s: [0, 0, 1, 0, 0, 0, 0, 0, 0], skipped: { paused: 3, needs_connection: 2 } },
         stranded: { open: 2, age: [0, 1, 0, 1, 0, 0, 0], cycles: 0 }, estimates: { open: 1, age: [1, 0, 0, 0, 0, 0, 0], zeroed_7d: 0 },
-        stops: { itself: { n: 2, s: [0, 1, 1, 0, 0, 0, 0, 0, 0] }, person: { n: 1, s: [0, 0, 0, 0, 0, 1, 0, 0, 0] }, retried: 1, continued: 0, open: 1 },
+        stops: { itself: { n: 2, s: [0, 1, 1, 0, 0, 0, 0, 0, 0] }, person: { n: 1, s: [0, 0, 0, 0, 0, 1, 0, 0, 0] }, retried: 1, continued: 0, open: 1, silent: [1, 1, 0, 0, 0], told: 1 },
       },
       { kind: "apps.daily", id: id(103), at, day, deploys: 3, healthy: 2, first_serves: 1, failures: { deploy_failed: 1, unhealthy: 1 }, outages: 1, recoveries: 1, recovery_s: [0, 0, 1, 0, 0, 0, 0, 0, 0] },
       { kind: "run.hourly", id: id(105), at, hour: `${day}T11:00:00.000Z`, agent: "chief-of-staff", harness: "codex", provider: "openrouter", model: "deepseek/deepseek-v4-flash", end: "no_reply", cause: "model_output", runs: 2, dur_s: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0], steps: [2, 0, 0, 0, 0, 0, 0, 0] },

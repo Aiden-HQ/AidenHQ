@@ -213,7 +213,7 @@ test("work whose run failed ends by itself or by a person, from who acted; one s
   const retry = (task: TaskId, hhmm: string, actor: Actor) => log(w, { kind: "attempt.retry", at: at(hhmm), task, actor });
   const words = (task: TaskId, hhmm: string) =>
     w.q("insert into core.inputs (workspace_id, agent_id, task_id, revision, sender, authority, body, at) values ($1, $2, $3, 2, $4, 'owner', '{}', $5)", [w.ws, agent, task, JSON.stringify(w.owner), at(hhmm)]);
-  const told = (item: string) => w.q("insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, 'failed:' || $2, $2, 'episode')", [w.ws, item]);
+  const told = (item: string) => w.q("insert into core.effects (workspace_id, effect_key, work_item, kind, result) values ($1, 'failed:' || $2, $2, 'episode', jsonb_build_object('to', 'owner'))", [w.ws, item]);
 
   // Resumed by itself after 20 minutes, twice failed; an agent's Retry; and work the owner wrote on while it was coming back anyway.
   await work(1, [["10:00", "provider"], ["10:10", "lost"], ["10:20", "done"]], { at: "10:20", as: "done" });
@@ -233,6 +233,9 @@ test("work whose run failed ends by itself or by a person, from who acted; one s
   await words(filed.task, "12:50");
   const closed = await work(6, [["10:00", "timeout"]], { at: "13:00", as: "abandoned" });
   await log(w, { kind: "task.cancelled", at: at("13:00"), task: closed.task, actor: w.owner });
+  // Retried by itself before anyone was told: at the second try, and at the first.
+  await work(13, [["10:00", "no_reply"], ["10:10", "tool_loop"], ["10:20", "done"]], { at: "10:20", as: "done" });
+  await work(14, [["10:00", "timeout"], ["10:20", "done"]], { at: "10:20", as: "done" });
   // Not stops: the owner's own limit, and work that never failed.
   await work(7, [["10:00", "spend_limit"], ["10:20", "done"]], { at: "10:20", as: "done" });
   await work(8, [["10:20", "done"]], { at: "10:20", as: "done" });
@@ -249,6 +252,6 @@ test("work whose run failed ends by itself or by a person, from who acted; one s
   await x.run();
   const stops = one(x.events(), "work.daily")?.stops;
   // 20 minutes: the 30-minute bucket; 3 hours: the 4-hour one.
-  expect(stops).toEqual({ itself: { n: 4, s: [0, 0, 0, 3, 0, 0, 0, 0, 1] }, person: { n: 4, s: [0, 0, 0, 0, 0, 4, 0, 0, 0] }, retried: 1, continued: 2, open: 1 });
+  expect(stops).toEqual({ itself: { n: 6, s: [0, 0, 0, 5, 0, 0, 0, 0, 1] }, person: { n: 4, s: [0, 0, 0, 0, 0, 4, 0, 0, 0] }, retried: 1, continued: 2, open: 1, silent: [1, 1, 0, 0, 0], told: 1 });
   for (const s of SECRETS) expect(x.bodies.join("")).not.toContain(s);
 });
