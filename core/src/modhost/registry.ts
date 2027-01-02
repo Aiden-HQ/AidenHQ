@@ -354,7 +354,7 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
       `insert into core.connections (workspace_id, name, module, transport, status, problem, optional) values ($1, $2, $3, $4, $5, $6, $7)
        on conflict (workspace_id, name) do update set transport = excluded.transport, optional = excluded.optional
        where core.connections.module = excluded.module
-       returning (xmax = 0) as created, status, problem, outage_since is not null as outage, account, connected_at, last_ok_at`,
+       returning (xmax = 0) as created, status, problem, outage_since is not null as outage, connected_at, last_ok_at`,
       [ws, name, m.name, JSON.stringify(c.transport), state.status, state.problem, c.optional === true],
     );
     if (!up.rowCount) throw new Taken(name);
@@ -389,18 +389,18 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
   return { ok: true, before, after: await grantView(tx, ws) };
 }
 
-const Marks = z.object({ problem: z.string().nullable(), account: z.string().nullable(), connected_at: z.date().nullable(), last_ok_at: z.date().nullable() });
-/** A loader's problem cleared: a connection that still holds its sign-in reads connected, with its own marks. The module failed, not the sign-in. Another problem of one (its own check failed) is left to the next check. */
+const Marks = z.object({ problem: z.string().nullable(), connected_at: z.date().nullable(), last_ok_at: z.date().nullable() });
+/** A loader's problem cleared: a connection that still holds its sign-in reads connected, with its own marks. The module failed, not the sign-in. Another problem of one (its own check failed) is left to the next check, and a pairing to its adapter, which the minute pass asks. */
 async function cleared(tx: Tx, ws: WorkspaceId, name: string, c: Connection, status: "connected" | "needs_connect", row: unknown): Promise<Parameters<typeof reportStatus>[3] | undefined> {
   const was = Marks.parse(row);
   const auth = authOf(c);
-  const saved =
-    status === "connected" ||
-    (auth.kind === "pairing"
-      ? was.account !== null
-      : Boolean((await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and is_default", [ws, auth.kind === "credential" ? auth.credential : name])).rowCount));
-  if (!saved) return { status: "needs_connect", reason: null };
-  if (status === "needs_connect" && was.problem !== HANGING_PROBLEM && !was.problem?.startsWith(REFUSED_PROBLEM)) return undefined;
+  if (status === "needs_connect") {
+    const loaders = was.problem === HANGING_PROBLEM || was.problem?.startsWith(REFUSED_PROBLEM) === true;
+    if (auth.kind === "pairing") return loaders || !was.last_ok_at ? { status, reason: null } : undefined;
+    const saved = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and is_default", [ws, auth.kind === "credential" ? auth.credential : name]);
+    if (!saved.rowCount) return { status, reason: null };
+    if (!loaders) return undefined;
+  }
   return { status: "connected", reason: null, how: "module", ...(was.connected_at ? { connectedAt: was.connected_at } : {}), ...(was.last_ok_at ? { lastOkAt: was.last_ok_at } : {}) };
 }
 

@@ -74,7 +74,7 @@ test("microsoft: a Sent Items copy of an agent's outlook_send is skipped, and a 
     expect(s2.internetMessageHeaders.map((h) => h.name)).toContain(SEND_HEADER);
     await s.connect();
     await s.settle();
-    // The kernel's retention may run at any moment of a pass (its first tick comes with the connect): the log's events carry the
+    // The kernel prunes hourly, at any moment of a pass: the log's events carry the
     // kernel's clock, so the pruning of a clock that stands in 2030 leaves what this pass just stored.
     await prune(s.w.core.store, s.w.ws, new Date(s.now().getTime() - 14 * 86_400_000));
     await checkExpected(s, expectedMicrosoft);

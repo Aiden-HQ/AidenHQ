@@ -40,11 +40,15 @@ export async function setup(o: Opts = {}) {
   const scope = async (name = "c1") => (await w.q("select * from core.source_scopes where scope = $1", [name]))[0];
   const events = async () => (await w.q("select source_id from events.log where source = 'test' order by position")).map((r) => objectOf(String(r.source_id)));
   const coreEvents = (kind: string) => w.q("select body from events.log where kind = $1", [kind]);
-  // Idle after at least one pass: started, not running, and polled once when live.
+  // Idle after at least one pass: started, not running, and polled once when live. A pass that is owed starts here, not on the
+  // scheduler's next tick.
   const idle = (name = "c1") =>
     until(`scope ${name} is idle`, async () => {
       const s = await scope(name);
-      return s && s.live_run === null && s.state !== "starting" && (s.state !== "live" || s.covered_to !== null) && s;
+      if (!s || s.live_run !== null) return undefined;
+      if (s.state !== "starting" && (s.state !== "live" || s.covered_to !== null)) return s;
+      await api.due();
+      return undefined;
     });
   // Passes until the scope owes nothing: no debt, no recovery walk, no pass running.
   const settled = (name = "c1") =>

@@ -415,7 +415,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           const again = (r.kind === "http" && r.status === 401) || unopened?.status === 401;
           if (!again) health = healthOfOutcome(r);
           // A sign-in refused right after it was renewed is the vendor failing: a read reads it as a failure to retry.
-          else if (!(await refusedAgain(d.credentials, connection, renewal, startedAt)) && !o.write) r = { kind: "lost", why: "the vendor refused a sign-in it had just renewed: try again later" };
+          else if (!ended() && (await bounded(refusedAgain(d.credentials, connection, renewal, startedAt))) === false && !o.write) r = { kind: "lost", why: "the vendor refused a sign-in it had just renewed: try again later" };
         } else if (renewal && "outage" in renewal && !o.write) r = { kind: "lost", why: `the sign-in can't be renewed now: ${renewal.outage}` };
       } else health = healthOfOutcome(r);
       let out: McpOutcome;

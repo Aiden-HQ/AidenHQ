@@ -159,15 +159,11 @@ async function settleCheckpoint(writes: Pick<Writes, "releaseParked">, creds: Pi
   if (restamped) kernelLog("error", "kernel", `restamped ${restamped} saved sign-ins in today's shape`);
 }
 
-/** OpenRouter's own answer to a key: only a rejection (401 or 403) refuses it; an unreachable service passes, so an offline install can finish. */
-async function openRouterAccepts(key: string): Promise<boolean> {
-  try {
-    const r = await fetch("https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) });
-    return r.status !== 401 && r.status !== 403;
-  } catch {
-    return true;
-  }
-}
+/** OpenRouter's own answer to a key, which costs nothing: its status, undefined when it gave none. */
+const openRouterKeyStatus = (key: string): Promise<number | undefined> =>
+  fetch("https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) }).then((r) => r.status, () => undefined);
+/** Only a rejection (401 or 403) refuses a key; an unreachable service passes, so an offline install can finish. */
+const openRouterAccepts = async (key: string): Promise<boolean> => ![401, 403].includes((await openRouterKeyStatus(key)) ?? 0);
 
 /** Boot stages in order, each with the time since the one before; the first is the process start to `runKernel`. */
 export function bootStages(now: () => number = performance.now.bind(performance), sinceStart = () => process.uptime() * 1000) {
@@ -254,7 +250,7 @@ export async function runKernel(env: Env): Promise<void> {
       log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""),
       // A new or removed login: the warm process started on the old one goes.
       ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
-      ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
+      ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })), accepts: async (key) => (await openRouterKeyStatus(key)) === 200 } } } : {}),
     }));
   // The agents org, the instance repo and the product repo are the owner's settings (the github module's `github_fleet_org` and
   // `github_product_repo`, the core's `instance_repo`), read live like every setting.

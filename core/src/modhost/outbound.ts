@@ -15,12 +15,12 @@ export type Sent = { headers: Record<string, string>; account: string; value: st
 export type Renewal = { sent: Sent; same?: true } | { refused: true } | { outage: string } | { local: true };
 
 // `pathToken`: a `path_token` connection's token is not a header; the kernel fills the URL's `<token>` slot with it.
-// `renew`: the vendor answered 401 to `rejected`, the value sent for `account` (`confirmed`: nothing will ask it again). `observe`: what one exchange showed of the
+// `renew`: the vendor answered 401 to `rejected`, the value sent for `account` (`confirmed`: nothing will ask it again, and when that request began). `observe`: what one exchange showed of the
 // connection's health; it never throws.
 export type Credentials = {
   headers(c: { connection: string; account: string }): Promise<Sent | undefined>;
   pathToken?(c: { connection: string; account: string }): Promise<Sent | undefined>;
-  renew?(c: { connection: string; account: string; rejected: string; confirmed?: true }): Promise<Renewal>;
+  renew?(c: { connection: string; account: string; rejected: string; confirmed?: number }): Promise<Renewal>;
   // `account`: the account the exchange went as; one other than the default says nothing of the connection as a whole.
   observe?(connection: string, health: Health, observedAt: number, why: string, account?: string): Promise<void>;
 };
@@ -40,7 +40,7 @@ export const fairTimeout = (budgetMs: number, connectionMs: number) => budgetMs 
  * transient failure for an outage, never a missing sign-in.
  */
 export async function renewOn401(credentials: Credentials, connection: string, sent: Sent, observedAt: number, o: { confirmed?: true } = {}): Promise<Renewal> {
-  const r = (await credentials.renew?.({ connection, account: sent.account, rejected: sent.value, ...o })) ?? { local: true as const };
+  const r = (await credentials.renew?.({ connection, account: sent.account, rejected: sent.value, ...(o.confirmed ? { confirmed: observedAt } : {}) })) ?? { local: true as const };
   if ("outage" in r) await credentials.observe?.(connection, "unavailable", observedAt, r.outage, sent.account);
   return r;
 }

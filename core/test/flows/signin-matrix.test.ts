@@ -117,7 +117,7 @@ test("the checkpoint's settle restamps a token saved under the folded borrower h
   const folded = createHash("sha256").update(JSON.stringify([token.tenant ?? "", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
   writeFileSync(file, JSON.stringify({ ...token, tenant: folded, borrowers: undefined }));
   expect(await s.w.host.credentials.restampAll()).toBe(1);
-  expect(JSON.parse(readFileSync(file, "utf8")).borrowers).toBe(s.w.host.credentials.binding("sgn-lend").borrowers);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ borrowers: s.w.host.credentials.binding("sgn-lend").borrowers });
   expect(JSON.parse(readFileSync(file, "utf8")).tenant).toBeUndefined();
   expect(await s.w.host.credentials.restampAll()).toBe(0);
   expect(await s.w.host.credentials.get("sgn-use")).toMatchObject({ account: "default" });
@@ -161,10 +161,8 @@ test("a sign-in whose destination moves while it refreshes is not restored as co
   const pass = s.w.host.signin.resumeSignins();
   await until("the refresh reached the vendor", async () => s.v.stats.refresh > 0);
   // A borrower's declared hosts widen while the lender's token is being refreshed: the saved grant no longer names it.
-  const module = s.w.host.registry.modules.get("sgnvendor");
-  const use = module?.manifest.connections?.["sgn-use"];
-  if (!module || !use) throw new Error("sgn-use is not loaded");
-  module.tier = "local";
+  const use = s.w.host.registry.modules.get("sgnvendor")?.manifest.connections?.["sgn-use"];
+  if (!use) throw new Error("sgn-use is not loaded");
   use.hosts = ["api.example"];
   s.w.host.registry.resolve();
   release();
@@ -280,12 +278,17 @@ test("a vendor outage during the open-time re-check is tried again, not read as 
   expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
 });
 
-test("an update that widens an official module's borrowing connection keeps the sign-in; another module's asks for a new one", async () => {
+test("a new revision that adds a borrower's declared host asks for a sign-in instead of sending the saved sign-in there", async () => {
   const s = await setup();
   await s.connect("sgn-lend");
+  expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
+  expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
+  // A saved token whose borrower fingerprint is folded into the lender's tenant.
   const file = tokenFile(s.w, "sgn-lend", "default");
-  // A sign-in an earlier release saved with every borrower hashed.
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), borrowers: "as-an-earlier-release-hashed-them" }));
+  const token = JSON.parse(readFileSync(file, "utf8"));
+  const legacy = createHash("sha256").update(JSON.stringify(["", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
+  writeFileSync(file, JSON.stringify({ ...token, tenant: legacy, borrowers: undefined }));
+  const saved = readFileSync(file, "utf8");
   const dir = s.w.host.registry.modules.get("sgnvendor")?.dir;
   if (!dir) throw new Error("sgnvendor has no folder");
   const manifest = join(dir, "manifest.yaml");
@@ -298,16 +301,12 @@ test("an update that widens an official module's borrowing connection keeps the 
   writeFileSync(manifest, after);
   const again = await s.w.restart();
   try {
-    expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
+    expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: null });
     const host = again.modules;
     if (!host) throw new Error("the restarted core has no module host");
-    expect((await host.credentials.get("sgn-use"))?.value).toBeTruthy();
-    // The same change in a module the release does not ship: a credentialed read may reach the new host, so the grant is never sent.
-    const module = host.registry.modules.get("sgnvendor");
-    if (!module) throw new Error("sgnvendor is not loaded");
-    module.tier = "local";
-    host.registry.resolve();
+    // A credentialed read may reach the newly declared host: the saved grant is never sent there.
     expect(await host.credentials.get("sgn-use")).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(saved);
   } finally {
     await again.close();
   }

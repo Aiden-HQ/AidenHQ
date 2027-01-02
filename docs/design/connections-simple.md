@@ -59,9 +59,9 @@ bot is never shared (a bot token is the app's one install in a workspace), so ad
 9. **Only the vendor ends a sign-in.** What is ours never asks for one again. A module that was refused and loads again gives its
    connections back as the saved sign-ins leave them. A refused sign-in is checked again on the same backoff as a problem, so one the
    vendor takes again comes back by itself, for the connections that borrow it too; the chosen model provider's saved login is
-   checked on that backoff too, while it doesn't read connected. A saved sign-in is bound to its address, tenant, app and the connections that
-   borrow it (`credentials.ts`), and never to its scopes: an official module's update may add a scope, a host or a borrowing
-   connection. An address, tenant or sign-in app that a setting changed, or a local or third-party module whose borrowing connections changed, needs a new one.
+   checked on that backoff too, while it doesn't read connected, an OpenRouter key without a paid call. A pairing is its adapter's to
+   prove, asked every minute. A saved sign-in is bound to its address, tenant, app and the connections that borrow it
+   (`credentials.ts`), and never to its scopes, so an update may add one.
 
 A fresh install shows each vendor with its honest path: "Sign in" where possible, else "Create a small app" with the
 manifest link, with the organisation pre-selected from the email domain when listed. Nothing is required to reach Aiden.
