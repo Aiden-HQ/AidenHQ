@@ -236,6 +236,9 @@ test("work whose run failed ends by itself or by a person, from who acted; one s
   // Not stops: the owner's own limit, and work that never failed.
   await work(7, [["10:00", "spend_limit"], ["10:20", "done"]], { at: "10:20", as: "done" });
   await work(8, [["10:20", "done"]], { at: "10:20", as: "done" });
+  // Stopped for twenty days, past the event log's look-back, then picked up again.
+  const long = await work(12, [["10:00", "error"], ["13:00", "done"]], { at: "13:00", as: "done" });
+  await w.q("update core.attempts set ended_at = ended_at - interval '20 days', started_at = started_at - interval '20 days' where workspace_id = $1 and id = $2", [w.ws, `${long.item}:0`]);
   // Still stopped: open. One at the owner's limit is not.
   for (const [n, code] of [[9, "error"], [11, "spend_limit"]] as const) {
     const left = await work(n, [["10:00", code]], null);
@@ -246,6 +249,6 @@ test("work whose run failed ends by itself or by a person, from who acted; one s
   await x.run();
   const stops = one(x.events(), "work.daily")?.stops;
   // 20 minutes: the 30-minute bucket; 3 hours: the 4-hour one.
-  expect(stops).toEqual({ itself: { n: 3, s: [0, 0, 0, 3, 0, 0, 0, 0, 0] }, person: { n: 4, s: [0, 0, 0, 0, 0, 4, 0, 0, 0] }, retried: 1, continued: 2, open: 1 });
+  expect(stops).toEqual({ itself: { n: 4, s: [0, 0, 0, 3, 0, 0, 0, 0, 1] }, person: { n: 4, s: [0, 0, 0, 0, 0, 4, 0, 0, 0] }, retried: 1, continued: 2, open: 1 });
   for (const s of SECRETS) expect(x.bodies.join("")).not.toContain(s);
 });

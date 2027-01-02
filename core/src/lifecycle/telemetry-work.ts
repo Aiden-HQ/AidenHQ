@@ -326,11 +326,11 @@ async function stops(db: Db, c: Ctx, w: Window) {
          and exists (select 1 from core.inputs n where n.workspace_id = $1 and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev and n.at >= f.since and ${OWNER_AUTHOR_SQL("n.sender")}) as continued,
        wi.state = 'abandoned' and coalesce((select ${OWNER_AUTHOR_SQL("l.actor")} from events.log l where l.workspace_id = $1 and l.task_id = f.task_id and l.source = 'core'
          and l.kind in ('task.done', 'task.cancelled', 'task.assigned', 'attempt.stopped') and l.at >= f.since and l.at <= wi.ended_at + interval '1 second' order by l.position desc limit 1), false) as closed
-     from (select a.work_item, a.task_id, min(a.ended_at) as since from core.attempts a
-           where a.workspace_id = $1 and a.ended_at >= $2 and a.ended_at < $4 and a.state = 'failed' and coalesce(a.outcome->>'code', 'failed') <> all($5::text[]) group by 1, 2) f
-       join core.work_items wi on wi.workspace_id = $1 and wi.id = f.work_item
-     where wi.ended_at >= $3 and wi.ended_at < $4 and wi.state in ('done', 'abandoned')`,
-    [c.ws, w.since, w.from, w.to, NO_STOP],
+     from core.work_items wi cross join lateral (select wi.task_id, min(a.ended_at) as since from core.attempts a
+       where a.workspace_id = $1 and a.task_id = wi.task_id and a.work_item = wi.id and a.ended_at >= $2 and a.state = 'failed' and coalesce(a.outcome->>'code', 'failed') <> all($5::text[])) f
+     where wi.workspace_id = $1 and wi.ended_at >= $3 and wi.ended_at < $4 and wi.state in ('done', 'abandoned') and f.since is not null`,
+    // However long ago it stopped: attempts outlive the event log's look-back.
+    [c.ws, c.cut ?? new Date(0), w.from, w.to, NO_STOP],
   );
   const ends: Record<"itself" | "person", number[]> = { itself: [], person: [] };
   const out = { retried: 0, continued: 0 };

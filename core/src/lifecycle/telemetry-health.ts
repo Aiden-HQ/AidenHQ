@@ -372,7 +372,10 @@ export function startHealthTelemetry(d: Deps) {
   async function gaps(db: Db, from: number, to: number) {
     const hb = await kernelHeartbeat(db, d.ws, new Date(to));
     if (!hb) return {};
-    const sum = (gs: Gap[]) => clamp(gs.filter((g) => g.at.getTime() >= from && g.at.getTime() < to).reduce((ms, g) => ms + g.ms, 0) / 1000, MAX_SECONDS);
+    // Nothing from before the last consent boundary: a gap that began before it counts from there.
+    const cut = z.date().nullable().catch(null).parse((await db.query("select cut_at from core.telemetry where workspace_id = $1", [d.ws])).rows[0]?.cut_at);
+    const own = (g: Gap) => Math.max(0, Math.min(g.ms, cut ? g.at.getTime() - cut.getTime() : g.ms));
+    const sum = (gs: Gap[]) => clamp(gs.filter((g) => g.at.getTime() >= from && g.at.getTime() < to).reduce((ms, g) => ms + own(g), 0) / 1000, MAX_SECONDS);
     return { slept_s: sum(hb.suspends), down_s: sum(hb.bootGaps) };
   }
 

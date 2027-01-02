@@ -266,6 +266,8 @@ test("an hour's liveness says which listeners ended and how, and which release t
      on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, events = excluded.events`,
     [w.ws, JSON.stringify(marks)],
   );
+  // Telemetry was off until an hour into the sleep: only what came after counts.
+  await w.q("insert into core.telemetry (workspace_id, install_id, position, usage_through, cut_at) values ($1, $2, 0, '2026-12-10', '2026-12-11T10:20:00Z') on conflict (workspace_id) do update set cut_at = excluded.cut_at", [w.ws, "7d1d1c55-8a0b-4a8e-9a43-3f5e0a2b9c11"]);
   // A scope 10 minutes past its planned poll; one waiting for a sign-in and a finished history are not late.
   const scope = (name: string, state: string, next: string, auth: unknown) =>
     w.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms, next_at, auth, retired_at) values ($1, 'slack', 'T-acme', $2, $3, 'keep', 1, 60000, $4, $5, case when $3 = 'retired' then now() end)", [w.ws, name, state, next, auth === null ? null : JSON.stringify(auth)]);
@@ -297,7 +299,7 @@ test("an hour's liveness says which listeners ended and how, and which release t
     await h.tick();
     const [row] = (await w.q("select source_id, body from events.log where workspace_id = $1 and kind = $2", [w.ws, HOUR_KIND])) as { source_id: string; body: unknown }[];
     const live = hourEvents({ sourceId: row!.source_id, body: row!.body }, id).events.find((e) => e.kind === "kernel.liveness");
-    expect(Event.parse(live)).toMatchObject({ listen_ends: [{ source: "slack", reason: "worker_restarted", n: 1 }], update_blocked: { to: release, reason: "manual_upgrade" }, slept_s: 7_200, down_s: 45, feeds: [{ source: "slack", scopes: 4, poll_late_s: 600 }] });
+    expect(Event.parse(live)).toMatchObject({ listen_ends: [{ source: "slack", reason: "worker_restarted", n: 1 }], update_blocked: { to: release, reason: "manual_upgrade" }, slept_s: 3_600, down_s: 45, feeds: [{ source: "slack", scopes: 4, poll_late_s: 600 }] });
     expect(JSON.stringify(row!.body)).not.toMatch(/acme/);
   } finally {
     await h.stop();
